@@ -16,7 +16,8 @@ Giac, by Bernard Parisse and Renée De Graeve, Institut Fourier, Université Gre
 - class-variance-authority: Apache 2.0
 - Lucide icons: ISC
 - STIX Two Text (the maths font, loaded from Google Fonts): SIL Open Font License 1.1
+- Roboto Condensed (the second layout's screen font, `features/cas/classpad/skin/fonts/web/`, licence beside it): SIL Open Font License 1.1
 
 ## Trademarks
 
-TI-Nspire is a trademark of Texas Instruments. VCE Hub is not affiliated with Texas Instruments. VCE is a registered trademark of the VCAA, which does not endorse this calculator.
+TI-Nspire is a trademark of Texas Instruments. ClassPad is a trademark of Casio Computer Co., Ltd. VCE Hub is not affiliated with Texas Instruments or Casio. VCE is a registered trademark of the VCAA, which does not endorse this calculator.
