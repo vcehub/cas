@@ -250,19 +250,92 @@ export function ticks(lo: number, hi: number, target = 6): number[] {
   return out;
 }
 
-/** A regression's own equation (from stats.ts or stats-tests.ts, our numbers) as a function of x. */
+/**
+ * A regression's own equation (from stats.ts, our numbers) as a function of x.
+ *
+ * Read by a small parser, not handed to the Function constructor: the page's
+ * content security policy allows no JavaScript made from text (only the
+ * development server does), so a line built that way drew nothing once deployed.
+ * Numbers, x, ℯ, + − · / ^, brackets, and ln, log, sin, cos, exp.
+ */
 export function equationFn(eqn: string): (x: number) => number {
-  const js = eqn
-    .replace(/\^/g, "**")
-    .replace(/\bln\(/g, "Math.log(")
-    .replace(/\bsin\(/g, "Math.sin(")
-    .replace(/ℯ\*\*/g, "Math.E**")
-    // The logistic equation's −b with b already negative: "--" would be JavaScript's decrement.
-    .replace(/-(?=-)/g, "- ");
-  // Only digits, x, operators and those Math names come from our equations; anything else is refused.
-  if (!/^[\d\s.e+\-*/()x]*$/.test(js.replace(/Math\.(log|sin|E)/g, ""))) return () => NaN;
+  type F = (x: number) => number;
+  const src = eqn.replace(/\s+/g, "").replace(/\*\*/g, "^").replace(/−/g, "-").replace(/·/g, "*");
+  const FNS: Record<string, (v: number) => number> = { ln: Math.log, log: Math.log10, sin: Math.sin, cos: Math.cos, exp: Math.exp };
+  let i = 0;
+  const bad = (): never => {
+    throw new Error("not an equation in x");
+  };
+  const sum = (): F => {
+    let left = product();
+    for (;;) {
+      const op = src[i];
+      if (op !== "+" && op !== "-") return left;
+      i++;
+      const [l, r] = [left, product()];
+      left = op === "+" ? (x) => l(x) + r(x) : (x) => l(x) - r(x);
+    }
+  };
+  const product = (): F => {
+    let left = signed();
+    for (;;) {
+      const op = src[i];
+      if (op !== "*" && op !== "/") return left;
+      i++;
+      const [l, r] = [left, signed()];
+      left = op === "*" ? (x) => l(x) * r(x) : (x) => l(x) / r(x);
+    }
+  };
+  // −x^2 is −(x^2), and 2^−x has its sign in the power.
+  const signed = (): F => {
+    if (src[i] === "-") {
+      i++;
+      const u = signed();
+      return (x) => -u(x);
+    }
+    if (src[i] === "+") i++;
+    const base = atom();
+    if (src[i] !== "^") return base;
+    i++;
+    const power = signed();
+    return (x) => base(x) ** power(x);
+  };
+  const atom = (): F => {
+    const c = src[i];
+    if (c === "(") {
+      i++;
+      const inner = sum();
+      if (src[i] !== ")") bad();
+      i++;
+      return inner;
+    }
+    if (c === "x") {
+      i++;
+      return (x) => x;
+    }
+    if (c === "ℯ") {
+      i++;
+      return () => Math.E;
+    }
+    const rest = src.slice(i);
+    const fn = /^(ln|log|sin|cos|exp)\(/.exec(rest);
+    if (fn) {
+      i += fn[0].length;
+      const inner = sum();
+      if (src[i] !== ")") bad();
+      i++;
+      const f = FNS[fn[1]!]!;
+      return (x) => f(inner(x));
+    }
+    const num = /^(\d+\.?\d*|\.\d+)(E[+-]?\d+)?/i.exec(rest);
+    if (!num) return bad();
+    i += num[0].length;
+    const v = Number(num[0]);
+    return () => v;
+  };
   try {
-    return new Function("x", `return ${js};`) as (x: number) => number;
+    const f = sum();
+    return i === src.length ? f : () => NaN;
   } catch {
     return () => NaN;
   }
