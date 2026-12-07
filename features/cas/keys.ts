@@ -38,6 +38,9 @@ export type Key =
   | { k: "redo" }
   | { k: "selectLeft" }
   | { k: "selectRight" }
+  /** Shift ▲ ▼: a block of cells in a spreadsheet grows up or down, as shift ◀ ▶ grow it across. */
+  | { k: "selectUp" }
+  | { k: "selectDown" }
   | { k: "paste"; text: string };
 
 /** Keyboard → Key: what each key and shortcut on a computer keyboard does. */
@@ -89,9 +92,9 @@ export function keyFromEvent(e: KeyboardEvent | ReactKeyboardEvent): Key | null 
     case "ArrowRight":
       return e.shiftKey ? { k: "selectRight" } : { k: "right" };
     case "ArrowUp":
-      return { k: "up" };
+      return e.shiftKey ? { k: "selectUp" } : { k: "up" };
     case "ArrowDown":
-      return { k: "down" };
+      return e.shiftKey ? { k: "selectDown" } : { k: "down" };
     case "Home":
       return { k: "home" };
     case "End":

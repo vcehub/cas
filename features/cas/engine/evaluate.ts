@@ -1107,7 +1107,7 @@ async function storeStats(result: StatResult, giac: Giac): Promise<string> {
   return definition;
 }
 
-async function loadStats(giac: Giac): Promise<StatStore | null> {
+export async function loadStats(giac: Giac): Promise<StatStore | null> {
   const raw = (await giac(STAT_STORE)).trim();
   const m = /^"([A-Za-z0-9+/=]*)"$/.exec(raw);
   if (!m) return null;

@@ -2,6 +2,8 @@
 // Copyright (C) 2026 VCE Hub. Part of the /cas calculator: https://github.com/vcehub/cas
 import { CATALOG } from "../catalog/commands";
 import { calculatorMenu } from "../menus/calculator-menu";
+import { dataMenu } from "../data/data-menu";
+import { listsMenu } from "../lists/lists-menu";
 import { ADD_PAGE, DOC_MENU } from "../menus/doc-menus";
 import { graphsMenu } from "../menus/graphs-menu";
 import { isEnabled, menuKey, type Menu, type MenuAction, type MenuItem } from "../menus/types";
@@ -10,9 +12,17 @@ import type { HowTo, MenuName, Way } from "./types";
 /** The Graphs menu as it first opens: axes on, the entry line showing. */
 const GRAPHS = graphsMenu({ axes: true, entryLine: true, grid: "none", table: false });
 
+/** A spreadsheet's menu with the selection on column A, and a plot's with two lists on it (a regression shown) and with one. */
+const LISTS = listsMenu("a[]", "b[]", "=", "c[]");
+const DATA = dataMenu({ kind: "datastats", id: 0, plot: "scatter", x: "xs", y: "ys", regression: "LinRegBx" }, { xText: false, yText: false, main: "x", categorical: false, two: true });
+const DATA_ONE = dataMenu({ kind: "datastats", id: 0, plot: "dot", x: "xs" }, { xText: false, yText: false, main: "x", categorical: false, two: false });
+
 export const MENUS: Record<MenuName, Menu> = {
   calculator: calculatorMenu,
   graphs: GRAPHS,
+  lists: LISTS,
+  data: DATA,
+  dataOne: DATA_ONE,
   doc: DOC_MENU,
   addPage: ADD_PAGE,
 };
@@ -21,6 +31,9 @@ export const MENUS: Record<MenuName, Menu> = {
 const OPEN: Record<MenuName, { caps: string[]; kbd: string }> = {
   calculator: { caps: ["menu"], kbd: "Ctrl M" },
   graphs: { caps: ["menu"], kbd: "Ctrl M" },
+  lists: { caps: ["menu"], kbd: "Ctrl M" },
+  data: { caps: ["menu"], kbd: "Ctrl M" },
+  dataOne: { caps: ["menu"], kbd: "Ctrl M" },
   doc: { caps: ["doc"], kbd: "Ctrl K" },
   addPage: { caps: ["ctrl", "doc"], kbd: "Ctrl I" },
 };

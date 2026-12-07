@@ -22,8 +22,11 @@ export type Group =
   | "matrices"
   | "finance";
 
-/** The menus a way can go through. Paths name items by label, so a moved item fails the check. */
-export type MenuName = "calculator" | "graphs" | "doc" | "addPage";
+/**
+ * The menus a way can go through. Paths name items by label, so a moved item fails the check.
+ * "data" is a plot of two lists, "dataOne" a plot of one: the menu greys different items for each.
+ */
+export type MenuName = "calculator" | "graphs" | "lists" | "data" | "dataOne" | "doc" | "addPage";
 
 /** One way to do it on the calculator. The first way is what Show me does. */
 export type Way =

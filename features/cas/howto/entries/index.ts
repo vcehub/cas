@@ -4,6 +4,7 @@ import type { HowTo } from "../types";
 import { ALGEBRA } from "./algebra";
 import { BASICS } from "./basics";
 import { CALCULUS } from "./calculus";
+import { DATA } from "./data";
 import { GRAPHS } from "./graphs";
 import { PROBABILITY } from "./probability";
 import { COMPLEX, DE, FINANCE, MATRICES, VECTORS } from "./specialist";
@@ -17,6 +18,7 @@ export const HOWTOS: HowTo[] = [
   ...GRAPHS,
   ...PROBABILITY,
   ...STATISTICS,
+  ...DATA,
   ...VECTORS,
   ...COMPLEX,
   ...DE,

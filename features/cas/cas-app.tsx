@@ -12,6 +12,7 @@ import {
   type KeyboardEvent,
   type ReactNode,
 } from "react";
+import dynamic from "next/dynamic";
 import { Copy, Download, MessageSquare, Trash2 } from "lucide-react";
 import { Button } from "@/shared/ui/button";
 import { HandheldSwitch } from "./handheld-switch";
@@ -21,8 +22,8 @@ import { historySaid, markSaid, menuSaid, pageSaid, toolSaid, wizardSaid } from 
 import { calcKey, wizardInsert } from "./calculator/calc-keys";
 import { CalculatorApp } from "./calculator/calculator-app";
 import { CasEngine, definedFunctions, definedNames, type EngineStatus } from "./engine/client";
-import { DEFAULT_SETTINGS, evaluate, type Settings } from "./engine/evaluate";
-import { unrounded } from "./engine/format";
+import { DEFAULT_SETTINGS, evaluate, loadStats, type Settings } from "./engine/evaluate";
+import { formatFloat, unrounded } from "./engine/format";
 import { analyze } from "./graphs/analyze";
 import {
   graphKey,
@@ -36,18 +37,24 @@ import {
   type GraphEffect,
 } from "./graphs/graph-keys";
 import { GraphsApp } from "./graphs/graphs-app";
-import { autoScale, deName, fnName, parNames, relName, zoomed, type Samples } from "./graphs/model";
+import { autoScale, deName, fnName, parNames, relName, zoomed, type GraphWindow, type Samples } from "./graphs/model";
 import { Keypad } from "./keypad/keypad";
 import { keyFromEvent, type Key } from "./keys";
 import { mapAst, parse, sym, type Ast } from "./math/ast";
 import { print } from "./math/print";
 import { RENAME_IN, translate } from "./engine/translate";
 import { DE_DEFAULTS, type RelationOp, type Slider } from "./state/document";
-import { emptyEdit, selectBetween, selection, selectionText, type EditState } from "./math/editor";
+import { emptyEdit, selectBetween, selection, selectionText, setRow, type EditState } from "./math/editor";
 import { DefinedNames } from "./math/render";
 import { astToRow, chars, rowToLinear, type Row } from "./math/tree";
 import { calculatorMenu } from "./menus/calculator-menu";
 import { graphsMenu } from "./menus/graphs-menu";
+import { dataMenu } from "./data/data-menu";
+import { dataKey } from "./data/keys";
+import { NO_INFO, ONE_VAR, type DataInfo } from "./data/plot";
+import { ListsApp } from "./lists/lists-app";
+import { listsMenu } from "./lists/lists-menu";
+import * as sheet from "./lists/sheet";
 import { MenuOverlay, menuKeyPress, openMenu, type MenuState } from "./menus/menu";
 import { type Menu, type MenuAction, type MenuItem } from "./menus/types";
 import {
@@ -80,8 +87,10 @@ import {
   problemOf,
   type CalculatorPage,
   type CasDocument,
+  type DataStatsPage,
   type GraphsPage,
   type HistoryEntry,
+  type ListsPage,
   type Page,
 } from "./state/document";
 
@@ -259,6 +268,12 @@ const FINANCE_NAMES = ["N", "I(%)", "PV", "Pmt", "FV", "PpY", "CpY", "PmtAt"];
 
 const DIGIT_OPTIONS = ["Float", ...Array.from({ length: 12 }, (_, i) => `Float${i + 1}`)];
 
+/** The plots are the biggest page by far and most students never open one, so their code loads when one is first shown. */
+const DataStatsApp = dynamic(() => import("./data/data-app").then((m) => m.DataStatsApp), { ssr: false });
+
+/** The line being typed on a page, if it has one just now (a plot has none; a spreadsheet only while a cell is edited). */
+const lineOf = (p: Page | undefined): EditState | null => (p && p.kind !== "datastats" ? p.edit : null);
+
 /** What undo puts back on a page: its entry line, and on a Calculator page its history. */
 type UndoSnap = { edit: EditState; history?: HistoryEntry[] };
 type UndoStacks = { past: UndoSnap[]; future: UndoSnap[]; typing: boolean };
@@ -298,6 +313,8 @@ export function CasApp() {
   const [error, setError] = useState<string | null>(null);
   /** The message of the ⚠ last clicked, while its dialog is open. */
   const [warning, setWarning] = useState<string[] | null>(null);
+  /** A question with OK and Cancel over the screen: the spreadsheet asks before it replaces a column's data. */
+  const [confirm, setConfirm] = useState<{ title: string; lines: string[]; ok: () => void; cancel: () => void } | null>(null);
   const [menu, setMenu] = useState<{ items: Menu; state: MenuState } | null>(null);
   const [wizard, setWizard] = useState<WizardState | null>(null);
   /** The templates palette's selected cell, or null when it's closed. */
@@ -419,6 +436,8 @@ export function CasApp() {
   const typing = useRef(false);
   const recordUndo = useCallback((p: Page, n: Page) => {
     if (p.kind !== n.kind) return;
+    // A spreadsheet or a plot has no undo yet: neither has an entry line.
+    if (p.kind === "lists" || n.kind === "lists" || p.kind === "datastats" || n.kind === "datastats") return;
     const stacks = undo.current.get(p.id) ?? { past: [], future: [], typing: false };
     undo.current.set(p.id, stacks);
     const wall =
@@ -480,6 +499,79 @@ export function CasApp() {
   }, []);
   const setCalc = useCallback((fn: (p: CalculatorPage) => CalculatorPage) => update("calculator", fn), [update]);
   const setGraphs = useCallback((fn: (p: GraphsPage) => GraphsPage) => update("graphs", fn), [update]);
+  const setLists = useCallback((fn: (p: ListsPage) => ListsPage) => update("lists", fn), [update]);
+  const setData = useCallback((fn: (p: DataStatsPage) => DataStatsPage) => update("datastats", fn), [update]);
+  /** The plot's window as last drawn (for Zoom and Window Settings), and what its lists turned out to be (for the menu). */
+  const dataWindow = useRef<GraphWindow | null>(null);
+  const dataInfo = useRef<DataInfo>(NO_INFO);
+  /** The problem's lists, for a plot's "Click to add variable": named spreadsheet columns and lists stored from a Calculator page. */
+  const listNames = useCallback((): string[] => {
+    const d = latestDoc.current;
+    const problem = problemOf(d.pages[d.active]);
+    const out = new Set<string>();
+    for (const p of d.pages) if (p.kind === "lists" && problemOf(p) === problem) for (const c of p.cols) if (c.name) out.add(c.name);
+    const lists = (engine.current?.saved ?? []).filter((s) => /^[A-Za-z]\w*\s*:=\s*\[(?!\[)/.test(s.trim()));
+    for (const n of definedNames(lists)) out.add(n);
+    return [...out].sort();
+  }, []);
+  /** Update a page by its id, wherever it is in the document: work that comes back later finds its page again. */
+  const updatePage = useCallback((id: number, fn: (p: Page) => Page) => {
+    setDoc((d) => ({ ...d, pages: d.pages.map((q) => (q.id === id ? fn(q) : q)) }));
+  }, []);
+
+  /** Work a spreadsheet page out again, and give the engine its named columns as lists. */
+  const recalcLists = useCallback(
+    async (p: ListsPage) => {
+      const e = engine.current;
+      if (!e) return;
+      const run: sheet.Evaluate = async (text) => {
+        try {
+          const r = await evaluate(text, e.giac, { settings });
+          if (!r.ok) return { ok: false, text: r.error, definitions: [] };
+          return { ok: true, text: r.outputText, definitions: [...(r.definitions ?? []), ...(r.definition ? [r.definition] : [])] };
+        } catch {
+          return { ok: false, text: "Error", definitions: [] };
+        }
+      };
+      // A procedure's column (=OneVar(a[],1)): its results as the latest run left them, each as a cell shows it.
+      const statValues = async () => {
+        const store = await loadStats(e.giac).catch(() => null);
+        if (!store) return null;
+        const one = (v: number | string): string => (typeof v === "string" ? `"${v}"` : Number.isFinite(v) ? formatFloat(v, settings.digits) : "undef");
+        return store.rows.map(([, v]) => (Array.isArray(v) ? `{${v.map(one).join(",")}}` : one(v)));
+      };
+      const r = await sheet.recalc(p, run, statValues);
+      for (const d of r.definitions) e.remember(d);
+      setDefined(definedNames(e.saved));
+      updatePage(p.id, (q) => (q.kind === "lists" ? { ...q, cols: r.page.cols } : q));
+    },
+    [settings, updatePage],
+  );
+
+  /** Ask before a column's data is replaced; our own wording. */
+  const askReplace = useCallback((ok: () => void, cancel: () => void = () => undefined) => {
+    setConfirm({ title: "Replace data", lines: ["This will replace what is in the column or columns. Go ahead?"], ok, cancel });
+  }, []);
+
+  /** What a spreadsheet key asks of the shell: an error, a recalculation, or the question above first. */
+  const listsEffect = useCallback(
+    (next: ListsPage, effect: sheet.ListsEffect) => {
+      if (!effect) return;
+      if ("error" in effect) return setError(effect.error);
+      if ("dataLoss" in effect) {
+        const { ok, cancel } = effect.dataLoss;
+        return askReplace(
+          () => {
+            setLists(() => ok);
+            void recalcLists(ok);
+          },
+          () => setLists(() => cancel),
+        );
+      }
+      void recalcLists(next);
+    },
+    [askReplace, recalcLists, setLists],
+  );
 
   const runEvaluate = useCallback(
     async (p: CalculatorPage, approx: boolean) => {
@@ -857,9 +949,16 @@ export function CasApp() {
         const { page: next, effect } = graphKey(page, key, takenFns);
         setGraphs(() => next);
         if (effect) void runGraphEffect(next, effect);
+      } else if (page?.kind === "lists") {
+        const { page: next, effect } = sheet.listsKey(page, key);
+        setLists(() => next);
+        listsEffect(next, effect);
+      } else if (page?.kind === "datastats") {
+        const next = dataKey(page, key);
+        if (next) setData(() => next);
       }
     },
-    [wizard, finance, page, runEvaluate, runGraphEffect, setCalc, setGraphs, takenFns],
+    [wizard, finance, page, runEvaluate, runGraphEffect, setCalc, setGraphs, setLists, setData, listsEffect, takenFns],
   );
 
   /** Clear all: one empty Calculator page and no variables. The settings stay. */
@@ -874,6 +973,7 @@ export function CasApp() {
     setFinance(null);
     setSliderPrompt(null);
     setError(null);
+    setConfirm(null);
     setDefined(new Set());
     lastAns.current = undefined;
     samples.current = [];
@@ -883,7 +983,7 @@ export function CasApp() {
 
   // A new page is a clean sheet: a new Graphs page has no curves on it.
   const addPage = useCallback(
-    (kind: "calculator" | "graphs") => {
+    (kind: "calculator" | "graphs" | "lists" | "datastats") => {
       setDoc((d) => {
         const pages = d.pages.slice();
         const page = newPage(kind, problemOf(d.pages[d.active]));
@@ -894,6 +994,329 @@ export function CasApp() {
       });
     },
     [takenFns],
+  );
+
+  /** A Data & Statistics menu item, or a list picked for one of its axes. */
+  const dataAction = useCallback(
+    (id: string) => {
+      if (page?.kind !== "datastats") return;
+      const shownWin = dataWindow.current;
+      const fmt = (v: number) => String(Number(v.toPrecision(10)));
+      const flip = (key: "connect" | "extendWhiskers" | "normalPdf" | "residualSquares" | "residualPlot" | "labels") => setData((p) => ({ ...p, [key]: !p[key] }));
+      if (id.startsWith("dsPlot:")) {
+        const plot = id.slice(7) as DataStatsPage["plot"];
+        setData((p) => ({ ...p, plot, window: undefined }));
+      } else if (id === "dsConnect") flip("connect");
+      else if (id === "dsWhiskers") flip("extendWhiskers");
+      else if (id === "dsNormal") flip("normalPdf");
+      else if (id === "dsResidSquares") flip("residualSquares");
+      else if (id === "dsResidPlot") flip("residualPlot");
+      else if (id === "dsLabels") flip("labels");
+      else if (id === "dsHideText") setData((p) => ({ ...p, hideText: !p.hideText || undefined }));
+      else if (id === "dsTrace") {
+        setData((p) => ({ ...p, trace: p.trace ? undefined : { target: 0, i: 0 }, selected: undefined }));
+        if (!page.trace) say("Graph Trace: left and right move along, up and down change what is traced, escape ends");
+      } else if (id === "dsSelectAll") setData((p) => ({ ...p, selected: "all", textSel: undefined }));
+      else if (id === "dsText") setWizard(openWizard({ kind: "wizard", title: "Insert Text", arrows: false, fields: [{ label: "Text:", value: "" }], build: "ds:text:{0}" }));
+      else if (id === "dsForceX" || id === "dsForceY") {
+        // The item forces the list the other way from how it reads (text numeric, numbers categorical), or undoes it.
+        const axis = id === "dsForceX" ? "forceX" : "forceY";
+        const text = id === "dsForceX" ? dataInfo.current.xText : dataInfo.current.yText;
+        setData((p) => ({ ...p, [axis]: p[axis] ? undefined : text ? "num" : "cat", window: undefined, sort: undefined }));
+      } else if (id === "dsRemoveSplit") setData((p) => ({ ...p, split: undefined, window: undefined }));
+      else if (id.startsWith("dsSort:")) {
+        // List order is the default, so it's stored as unset.
+        const order = id.slice(7) as NonNullable<DataStatsPage["sort"]>;
+        setData((p) => ({ ...p, sort: order === "list" ? undefined : order }));
+      } else if (id === "dsShade") {
+        // Which function (when there's more than one) and the bounds to shade between.
+        const fns = page.functions ?? [];
+        const s = page.shade;
+        const bounds = [
+          { label: "Lower Bound:", value: s?.from ?? (shownWin ? fmt(shownWin.xmin) : "") },
+          { label: "Upper Bound:", value: s?.to ?? (shownWin ? fmt(shownWin.xmax) : "") },
+        ];
+        setWizard(
+          openWizard({
+            kind: "wizard",
+            title: "Shade Under Function",
+            arrows: false,
+            fields: fns.length > 1 ? [{ label: "Function:", value: `${(s?.fn ?? 0) + 1}: ${fns[s?.fn ?? 0]}`, options: fns.map((f, i) => `${i + 1}: ${f}`) }, ...bounds] : bounds,
+            build: fns.length > 1 ? "ds:shade:{0}:{1}:{2}" : "ds:shade:1:{0}:{1}",
+          }),
+        );
+      } else if (id.startsWith("dsScale:")) {
+        // Count is the default, so it's stored as unset; the window refits to the new heights.
+        const scale = id.slice(8) as NonNullable<DataStatsPage["histScale"]>;
+        setData((p) => ({ ...p, histScale: scale === "count" ? undefined : scale, window: undefined }));
+      } else if (id.startsWith("dsAxis:")) {
+        // "Click to add variable": the problem's lists to pick from.
+        const axis = id.slice(7);
+        const names = listNames();
+        const pick = (n: string) => (axis === "sum" ? `dsSum:${n}` : axis === "xsum" ? `dsXSum:${n}` : axis === "split" ? `dsSplit:${n}` : `dsVar:${axis}:${n}`);
+        setMenu({
+          items: names.length ? names.map((n): MenuItem => ({ label: n, action: { kind: "app", id: pick(n) } })) : [{ label: "No lists in this problem" }],
+          state: openMenu(),
+        });
+      } else if (id.startsWith("dsSum:") || id.startsWith("dsXSum:")) {
+        // A summary list takes the other variable's place; numbers summarised make a histogram.
+        const x = id.startsWith("dsXSum:");
+        const name = id.slice(x ? 7 : 6);
+        setData((p) => ({
+          ...p,
+          ...(x ? { xSummary: name, x: undefined } : { ySummary: name, y: undefined }),
+          regression: undefined,
+          movable: undefined,
+          plot: p.plot === "box" || p.plot === "pie" || p.plot === "bar" ? p.plot : "histogram",
+          window: undefined,
+        }));
+      } else if (id.startsWith("dsSplit:")) setData((p) => ({ ...p, split: id.slice(8), window: undefined }));
+      else if (id.startsWith("dsVar:")) {
+        const [, axis, name] = id.split(":");
+        setData((p) => {
+          const next: DataStatsPage = { ...p, [axis === "x" ? "x" : "y"]: name, ...(axis === "y" ? { ySummary: undefined } : { xSummary: undefined }), window: undefined };
+          // Two lists make a scatter plot, one a dot plot.
+          if (next.x && next.y && ONE_VAR.includes(next.plot)) next.plot = "scatter";
+          if (!next.y && !ONE_VAR.includes(next.plot)) next.plot = "dot";
+          return next;
+        });
+      } else if (id === "dsRemoveX" || id === "dsRemoveY") {
+        const x = id === "dsRemoveX";
+        setData((p) => ({
+          ...p,
+          ...(x ? { x: undefined, xSummary: undefined, forceX: undefined } : { y: undefined, ySummary: undefined, forceY: undefined }),
+          plot: ONE_VAR.includes(p.plot) ? p.plot : "dot",
+          regression: undefined,
+          movable: undefined,
+          window: undefined,
+        }));
+      } else if (id === "dsClearAll") setData((p) => ({ kind: "datastats", id: p.id, problem: p.problem, plot: "dot" }));
+      else if (id === "dsRemoveAnalysis")
+        setData((p) => ({ ...p, regression: undefined, movable: undefined, functions: undefined, values: undefined, shade: undefined, normalPdf: undefined, residualSquares: undefined, residualPlot: undefined }));
+      else if (id.startsWith("dsReg:")) {
+        const kind = id.slice(6);
+        setData((p) => ({ ...p, regression: p.regression === kind ? undefined : kind }));
+      } else if (id === "dsMovable")
+        setData((p) => {
+          const w = shownWin ?? { xmin: -10, xmax: 10, ymin: -10, ymax: 10, xscl: 1, yscl: 1 };
+          // One list: a vertical line at the middle of the window, showing its x.
+          if (!p.y && !p.ySummary) return { ...p, movable: { m: 0, b: 0, vx: Number(((w.xmin + w.xmax) / 2).toPrecision(6)) } };
+          // Two: a line through the middle of the window, at half its diagonal's slope.
+          const m = ((w.ymax - w.ymin) / (w.xmax - w.xmin)) * 0.5;
+          return { ...p, movable: { m, b: (w.ymin + w.ymax) / 2 - (m * (w.xmin + w.xmax)) / 2 } };
+        });
+      else if (id === "dsLock") setData((p) => (p.movable ? { ...p, movable: { ...p.movable, lock: !p.movable.lock, ...(!p.movable.lock ? { b: 0 } : {}) } } : p));
+      else if (id === "dsWindow" && shownWin)
+        setWizard(
+          openWizard({
+            kind: "wizard",
+            title: "Window Settings",
+            arrows: false,
+            fields: [
+              { label: "XMin:", value: fmt(shownWin.xmin) },
+              { label: "XMax:", value: fmt(shownWin.xmax) },
+              { label: "YMin:", value: fmt(shownWin.ymin) },
+              { label: "YMax:", value: fmt(shownWin.ymax) },
+            ],
+            build: "ds:window:{0}:{1}:{2}:{3}",
+          }),
+        );
+      else if (id === "dsZoomData") setData((p) => ({ ...p, window: undefined }));
+      else if ((id === "dsZoomIn" || id === "dsZoomOut") && shownWin) {
+        const k = id === "dsZoomIn" ? 0.5 : 2;
+        const [cx, cy] = [(shownWin.xmin + shownWin.xmax) / 2, (shownWin.ymin + shownWin.ymax) / 2];
+        const [hx, hy] = [((shownWin.xmax - shownWin.xmin) / 2) * k, ((shownWin.ymax - shownWin.ymin) / 2) * k];
+        setData((p) => ({ ...p, window: { xmin: cx - hx, xmax: cx + hx, ymin: cy - hy, ymax: cy + hy, xscl: 1, yscl: 1 } }));
+      } else if (id === "dsSettings")
+        setWizard(
+          openWizard({
+            kind: "wizard",
+            title: "Data & Statistics Settings",
+            fields: [
+              { label: "Display Digits:", value: page.digits ?? "Auto", options: ["Auto", ...Array.from({ length: 8 }, (_, i) => `Float${i + 1}`)] },
+              { label: "Diagnostics", value: page.diagnostics ? "Yes" : "No", check: true },
+            ],
+            build: "ds:settings:{0}:{1}",
+          }),
+        );
+    },
+    [page, listNames, say, setData],
+  );
+
+  /** A Data & Statistics dialog, filled in. */
+  const dataDialog = useCallback(
+    (built: string) => {
+      if (page?.kind !== "datastats") return;
+      const [, what, ...args] = built.split(":");
+      const typed = args.join(":").trim();
+      if (what === "bins") {
+        const [width, start] = args.map((a) => (a?.trim() ? Number(a) : NaN));
+        if (!args[0]?.trim()) setData((p) => ({ ...p, bins: undefined, binEdges: undefined, window: undefined }));
+        else if (!(width! > 0)) setError("Error: The bin width must be more than 0");
+        else setData((p) => ({ ...p, bins: { width: width!, start: Number.isFinite(start) ? start! : 0 }, binEdges: undefined, window: undefined }));
+      } else if (what === "vbins") {
+        // The boundaries as a list ({0,10,25,50}) or a list's name; Equal Bin Width undoes it.
+        if (!typed) setError("Error: Enter the bin boundaries");
+        else setData((p) => ({ ...p, binEdges: typed, bins: undefined, window: undefined }));
+      } else if (what === "text") {
+        // New texts go down the left, under the last one.
+        if (typed) setData((p) => ({ ...p, texts: [...(p.texts ?? []), { text: typed, x: 0.04, y: Math.min(0.85, 0.14 + (p.texts ?? []).length * 0.08) }] }));
+      } else if (what === "fn") {
+        if (typed) setData((p) => ({ ...p, functions: [...(p.functions ?? []), typed] }));
+      } else if (what === "value") {
+        if (typed) setData((p) => ({ ...p, values: [...(p.values ?? []), typed] }));
+      } else if (what === "window") {
+        const [xmin, xmax, ymin, ymax] = args.map((a) => Number(a.replace(/−/g, "-")));
+        if (![xmin, xmax, ymin, ymax].every(Number.isFinite) || xmin! >= xmax! || ymin! >= ymax!) setError("Error: Invalid window settings");
+        else setData((p) => ({ ...p, window: { xmin: xmin!, xmax: xmax!, ymin: ymin!, ymax: ymax!, xscl: 1, yscl: 1 } }));
+      } else if (what === "settings") setData((p) => ({ ...p, digits: args[0], diagnostics: args[1] === "Yes" }));
+      else if (what === "shade") {
+        const fn = parseInt(args[0] ?? "1", 10) - 1;
+        const [from, to] = [args[1]?.trim(), args[2]?.trim()];
+        if (!from || !to) setError("Error: Enter both bounds");
+        else setData((p) => (p.functions?.[fn] ? { ...p, shade: { fn, from, to } } : p));
+      }
+    },
+    [page, setData],
+  );
+
+  /** The menu key on a spreadsheet page: its statistics dialogs start on the selected column. */
+  const listsMenuFor = (p: ListsPage): Menu => {
+    // An unnamed column is a[] (column A), as the handheld writes it in the dialogs.
+    const name = (i: number) => p.cols[i]?.name ?? `${sheet.letter(i).toLowerCase()}[]`;
+    // A command Data pastes starts a cell with =; the formula row and an open edit need none.
+    const prefix = p.edit || p.sel.row < 2 ? "" : "=";
+    // y starts on the next column only when it holds data, and results go in the column after that (or after the selected one).
+    const next = p.cols[p.sel.col + 1];
+    const two = Boolean(next && (next.formula || next.cells.some((c) => c !== "")));
+    const y = two ? name(p.sel.col + 1) : "";
+    const free = p.sel.col + (two ? 2 : 1);
+    const result = free < sheet.COLS ? `${sheet.letter(free).toLowerCase()}[]` : "";
+    return listsMenu(name(p.sel.col), y, prefix, result, { editing: Boolean(p.edit), picked: p.pick });
+  };
+
+  /** A spreadsheet menu item that acts at once (the ones with a dialog come back through listsDialog). */
+  const listsAction = useCallback(
+    (id: string) => {
+      if (page?.kind !== "lists") return;
+      const change = {
+        listsInsertCell: sheet.insertCell,
+        listsInsertRow: sheet.insertRow,
+        listsDeleteRow: sheet.deleteRow,
+        listsDeleteCell: sheet.deleteCell,
+        listsInsertColumn: sheet.insertColumn,
+        listsDeleteColumn: sheet.deleteColumn,
+        listsClearColumn: sheet.clearColumn,
+      }[id];
+      if (change) {
+        const next = change(page);
+        setLists(() => next);
+        void recalcLists(next);
+      } else if (id === "listsRecalc") void recalcLists(page);
+      else if (id === "listsMove") setLists(sheet.startMove);
+      else if (id === "listsResize") setLists(sheet.startResize);
+      else if (id === "listsRowResize") setLists(sheet.startRowResize);
+      else if (id === "listsMaxWidth") setLists(sheet.maximizeColumn);
+      else if (id === "listsMinWidth") setLists(sheet.minimizeColumn);
+      else if (id === "listsFill") setLists(sheet.startFill);
+      else if (id === "listsPickRow") setLists((p) => (p.sel.row >= 2 ? { ...p, edit: null, pick: "row" } : p));
+      else if (id === "listsPickCol") setLists((p) => ({ ...p, edit: null, pick: "col" }));
+      else if (id === "listsRange") {
+        const r = sheet.startRange(page);
+        if (r.error) setError(r.error);
+        else setLists(() => r.page);
+      }
+    },
+    [page, recalcLists, setLists],
+  );
+
+  /** A spreadsheet dialog, filled in. */
+  const listsDialog = useCallback(
+    (built: string) => {
+      if (page?.kind !== "lists") return;
+      const e = engine.current;
+      if (built.startsWith("lists:dist:")) {
+        // A distribution goes into the selected cell as its formula (=normCdf(-∞,1,0,1)).
+        const formula = built.slice("lists:dist:".length);
+        const target = page.sel.row < 2 ? { ...page, sel: { row: 2, col: page.sel.col } } : page;
+        const { page: done } = sheet.listsKey({ ...target, edit: setRow(chars(`=${formula}`)) }, { k: "enter" });
+        setLists(() => done);
+        void recalcLists(done);
+        return;
+      }
+      if (built.startsWith("lists:stat:")) {
+        // A procedure: its results' names in the 1st Result Column, their values beside it, the value
+        // column a formula that runs the procedure again when the data changes.
+        const rest = built.slice("lists:stat:".length);
+        const cut = rest.indexOf(":");
+        const target = /^\s*([a-z])\s*(\[\s*\])?\s*$/i.exec(rest.slice(0, cut));
+        if (!target) return setError("Error: Invalid column reference");
+        const col = target[1]!.toLowerCase().charCodeAt(0) - 97;
+        // The page as it is when the work comes back: the student may have typed meanwhile.
+        const latestLists = () => (latestDoc.current.pages.find((q) => q.id === page.id && q.kind === "lists") as ListsPage | undefined) ?? page;
+        const [proc = "", ...after] = rest
+          .slice(cut + 1)
+          .split(":")
+          .map((x) => x.trim());
+        // CopyVar stat.RegEqn,f1 and the like run once; stat.results is what the columns show.
+        const side = after.filter((x) => x && x !== "stat.results");
+        const m = /^(\S+)\s*(.*)$/.exec(proc);
+        if (!m || !e) return;
+        const [, name, args = ""] = m;
+        const formula = `=${name}(${args})`;
+        const go = async () => {
+          const run = async (text: string) => {
+            const r = await evaluate(text, e.giac, { settings }).catch(() => null);
+            if (!r || !r.ok) {
+              const msg = r && !r.ok ? r.error : "Error";
+              setError(msg.startsWith("Error") ? msg : `Error: ${msg}`);
+              return false;
+            }
+            for (const d of [...(r.definitions ?? []), ...(r.definition ? [r.definition] : [])]) e.remember(d);
+            return true;
+          };
+          if (!(await run(sheet.columnRefs(formula.slice(1), latestLists().cols)))) return;
+          for (const cmd of side) if (!(await run(sheet.columnRefs(cmd, latestLists().cols)))) return;
+          const store = await loadStats(e.giac).catch(() => null);
+          if (!store) return;
+          const next = sheet.setStatColumns(latestLists(), col, store.rows.map(([label]) => label), [formula]);
+          updatePage(page.id, () => next);
+          void recalcLists(next);
+        };
+        if (sheet.columnsUsed(page, col, 2)) askReplace(() => void go());
+        else void go();
+        return;
+      }
+      if (built.startsWith("lists:goto:")) {
+        // A cell such as B5 (or b5): its column letter and row number.
+        const m = /^\s*([a-z])\s*(\d+)\s*$/i.exec(built.slice("lists:goto:".length));
+        if (!m || Number(m[2]) < 1) return setError("Error: Invalid cell reference");
+        setLists((p) => ({ ...p, edit: null, sel: { row: Number(m[2]) + 1, col: m[1]!.toUpperCase().charCodeAt(0) - 65 } }));
+        return;
+      }
+      if (built.startsWith("lists:sort:")) {
+        const next = sheet.sortColumn(page, built.endsWith("Descending"));
+        setLists(() => next);
+        void recalcLists(next);
+        return;
+      }
+      if (built.startsWith("lists:seq:")) {
+        const [, , formula = "", initial = "", first = "", last = ""] = built.split(":");
+        const lo = Number.isFinite(Number(first.replace(/−/g, "-"))) && first.trim() ? Math.round(Number(first.replace(/−/g, "-"))) : 1;
+        const typedHi = Number(last.replace(/−/g, "-"));
+        const hi = Math.min(lo + 2499, Number.isFinite(typedHi) && last.trim() ? Math.round(typedHi) : lo + 9);
+        if (!formula.trim()) return setError("Error: Enter a formula");
+        if (hi < lo) return setError("Error: nMax must not be less than n0");
+        // A recurrence relation (u(n-1) in the formula) is worked from its first term or terms; a rule in n needs none.
+        const recursive = /\bu\s*\(/.test(formula);
+        const terms = initial.replace(/[{}]/g, "").trim();
+        if (recursive && !terms) return setError("Error: Enter the initial terms");
+        const next = sheet.setColumnFormula(page, recursive ? `=seqGen(${formula},n,u,{${lo},${hi}},{${terms}})` : `=seq(${formula},n,${lo},${hi})`);
+        setLists(() => next);
+        void recalcLists(next);
+      }
+    },
+    [page, settings, askReplace, recalcLists, setLists, updatePage],
   );
 
   const graphAction = useCallback(
@@ -975,6 +1398,10 @@ export function CasApp() {
       else if (action.id === "insertProblem") setDoc(insertProblem);
       else if (action.id === "addCalculator") addPage("calculator");
       else if (action.id === "addGraphs") addPage("graphs");
+      else if (action.id === "addLists") addPage("lists");
+      else if (action.id === "addData") addPage("datastats");
+      else if (action.id.startsWith("lists")) listsAction(action.id);
+      else if (action.id.startsWith("ds")) dataAction(action.id);
       else if (action.id === "docSettings") {
         setWizard(
           openWizard({
@@ -1019,11 +1446,19 @@ export function CasApp() {
           });
       } else graphAction(action.id);
     },
-    [addPage, graphAction, pageKey, setCalc, settings],
+    [addPage, dataAction, graphAction, listsAction, pageKey, setCalc, settings],
   );
 
   const wizardDone = useCallback(
     (built: string) => {
+      if (built.startsWith("lists:")) {
+        listsDialog(built);
+        return;
+      }
+      if (built.startsWith("ds:")) {
+        dataDialog(built);
+        return;
+      }
       if (built.startsWith("settings:")) {
         const [digits, angle, complex, mode] = built.slice(9).split(":");
         const next: Settings = {
@@ -1115,7 +1550,7 @@ export function CasApp() {
       setCalc((p) => ({ ...p, edit: wizardInsert(p.edit, built), sel: null }));
       setGraphs((g) => (g.editing !== null ? { ...g, edit: wizardInsert(g.edit, built) } : g));
     },
-    [setCalc, setGraphs, assign],
+    [setCalc, setGraphs, assign, listsDialog, dataDialog],
   );
 
   // The catalog's answer to a key or a click: keep it open, or close it and insert.
@@ -1137,6 +1572,12 @@ export function CasApp() {
       }
       if (warning) {
         if (key.k === "enter" || key.k === "esc") setWarning(null);
+        return;
+      }
+      if (confirm) {
+        if (key.k === "enter") confirm.ok();
+        else if (key.k === "esc") confirm.cancel();
+        if (key.k === "enter" || key.k === "esc") setConfirm(null);
         return;
       }
       if (sliderPrompt) {
@@ -1187,7 +1628,11 @@ export function CasApp() {
           items:
             page?.kind === "graphs"
               ? graphsMenu({ axes: page.axes, entryLine: page.editing !== null, grid: page.grid, table: page.table })
-              : calculatorMenu,
+              : page?.kind === "lists"
+                ? listsMenuFor(page)
+                : page?.kind === "datastats"
+                  ? dataMenu(page, dataInfo.current)
+                  : calculatorMenu,
           state: openMenu(),
         });
         return;
@@ -1213,6 +1658,7 @@ export function CasApp() {
     [
       error,
       warning,
+      confirm,
       sliderPrompt,
       createSliders,
       wizard,
@@ -1275,7 +1721,13 @@ export function CasApp() {
     if (key.k === "cut") {
       // Ctrl+X: copy the selected part of the entry line, then remove it. History can't be cut, only copied.
       if (page?.kind === "calculator" && page.sel) copySelection();
-      else if (page && selection(page.edit)) {
+      else if (page?.kind === "lists" && !page.edit) {
+        // A cell or a block of cells: copied, then emptied.
+        copySelection();
+        const next = sheet.clearCells(page);
+        setLists(() => next);
+        void recalcLists(next);
+      } else if (lineOf(page) && selection(lineOf(page)!)) {
         copySelection();
         handleKey({ k: "delete" });
       }
@@ -1289,8 +1741,15 @@ export function CasApp() {
    * with part of the entry line selected it copies that.
    */
   const copySelection = () => {
-    if (page && !(page.kind === "calculator" && page.sel) && selection(page.edit)) {
-      void navigator.clipboard?.writeText(selectionText(page.edit)).catch(() => undefined);
+    if (page?.kind === "lists" && !page.edit) {
+      // The selected cell, or the block of them, a row to a line and tabs between, as a spreadsheet pastes it.
+      const grid = sheet.copyCells(page);
+      void navigator.clipboard?.writeText(grid.map((r) => r.join("\t")).join("\n")).catch(() => undefined);
+      return;
+    }
+    const line = lineOf(page);
+    if (line && !(page?.kind === "calculator" && page.sel) && selection(line)) {
+      void navigator.clipboard?.writeText(selectionText(line)).catch(() => undefined);
       return;
     }
     if (page?.kind !== "calculator" || !page.sel) return;
@@ -1307,7 +1766,21 @@ export function CasApp() {
   };
 
   const onPaste = (e: ClipboardEvent) => {
-    const text = e.clipboardData.getData("text").replace(/\s+/g, " ").trim();
+    const raw = e.clipboardData.getData("text");
+    // Rows and columns copied from a spreadsheet go into the cells from the selected one, a row to a line.
+    if (page?.kind === "lists" && !page.edit && !wizard && !menu && page.sel.row >= 2 && /[\t\n]/.test(raw.trim())) {
+      e.preventDefault();
+      const grid = raw
+        .replace(/\r/g, "")
+        .replace(/\n+$/, "")
+        .split("\n")
+        .map((line) => line.split("\t").map((c) => c.trim().replace(/−/g, "-")));
+      const next = sheet.pasteCells(page, grid);
+      setLists(() => next);
+      void recalcLists(next);
+      return;
+    }
+    const text = raw.replace(/\s+/g, " ").trim();
     if (!text) return;
     e.preventDefault();
     if (wizard) handleKey({ k: "text", text });
@@ -1462,7 +1935,9 @@ export function CasApp() {
       await wait(30);
     }
 
-    const kind = way.kind === "menu" && (way.menu === "graphs" || way.menu === "calculator") ? way.menu : null;
+    // The page a menu belongs to: Show me goes to one of that kind, or adds it.
+    const pageOf = { calculator: "calculator", graphs: "graphs", lists: "lists", data: "datastats", dataOne: "datastats" } as const;
+    const kind = way.kind === "menu" && way.menu in pageOf ? pageOf[way.menu as keyof typeof pageOf] : null;
     if (kind && latest.current.page?.kind !== kind) {
       const at = latest.current.doc.pages.findIndex((p) => p.kind === kind);
       if (at >= 0) setDoc((d) => ({ ...d, active: at }));
@@ -1497,9 +1972,15 @@ export function CasApp() {
           ? calculatorMenu
           : way.menu === "graphs" && p?.kind === "graphs"
             ? graphsMenu({ axes: p.axes, entryLine: p.editing !== null, grid: p.grid, table: p.table })
-            : way.menu === "doc"
-              ? DOC_MENU
-              : ADD_PAGE;
+            : way.menu === "lists" && p?.kind === "lists"
+              ? listsMenuFor(p)
+              : (way.menu === "data" || way.menu === "dataOne") && p?.kind === "datastats"
+                ? dataMenu(p, dataInfo.current)
+                : way.menu === "doc"
+                  ? DOC_MENU
+                  : ADD_PAGE;
+      // The item as this page's own menu has it (a spreadsheet's dialogs start on its selected column); greyed there, nothing runs.
+      const live = r.indices.reduce<{ item?: MenuItem; level: MenuItem[] }>((at, i) => ({ item: at.level[i], level: at.level[i]?.items ?? [] }), { level: items }).item;
       // The key that opens the menu, then each level's row in turn, with time to read it.
       for (const cap of way.menu === "addPage" ? ["ctrl", "doc"] : [way.menu === "doc" ? "doc" : "menu"]) await point(cap, 900);
       for (let depth = 0; depth < r.indices.length; depth++) {
@@ -1511,7 +1992,7 @@ export function CasApp() {
       }
       ringOn(null);
       setMenu(null);
-      latest.current.runAction(r.action);
+      latest.current.runAction(way.menu === "lists" || way.menu === "data" || way.menu === "dataOne" ? live?.action : r.action);
       for (const k of way.then ?? []) {
         await wait(still ? 30 : 350);
         latest.current.handleKey(k);
@@ -1688,6 +2169,20 @@ export function CasApp() {
                   )}
                   {error && <ErrorDialog message={error} onClose={() => setError(null)} />}
                   {warning && <MessageDialog title="Warning" lines={warning} onClose={() => setWarning(null)} />}
+                  {confirm && (
+                    <MessageDialog
+                      title={confirm.title}
+                      lines={confirm.lines}
+                      onClose={() => {
+                        confirm.ok();
+                        setConfirm(null);
+                      }}
+                      onCancel={() => {
+                        confirm.cancel();
+                        setConfirm(null);
+                      }}
+                    />
+                  )}
                   {sliderPrompt && (
                     <SliderPrompt
                       ask={sliderPrompt}
@@ -1718,6 +2213,21 @@ export function CasApp() {
                   onSelect={(a, b) => setCalc((p) => ({ ...p, sel: null, edit: selectBetween(p.edit, a, b) }))}
                 />
               )}
+              {page?.kind === "datastats" && (
+                <DataStatsApp
+                  page={page}
+                  giac={engine.current?.giac ?? null}
+                  ready={status === "ready" || status === "busy"}
+                  defined={defined}
+                  toGiac={(text) => translate(parse(text), settings).giac}
+                  onAxis={(axis) => dataAction(`dsAxis:${axis}`)}
+                  onPage={setData}
+                  onWindow={(w) => (dataWindow.current = w)}
+                  onInfo={(info) => (dataInfo.current = info)}
+                  onSay={say}
+                />
+              )}
+              {page?.kind === "lists" && <ListsApp page={page} onSelect={(sel, block) => setLists((p) => ({ ...p, sel, edit: null, pick: undefined, block }))} />}
               {page?.kind === "graphs" && (
                 <GraphsApp
                   page={page}
@@ -1993,7 +2503,7 @@ function SliderPrompt({
  * A long message scrolls between two rules, one under the title and one
  * over the OK.
  */
-function MessageDialog({ title, lines, onClose }: { title: string; lines: string[]; onClose: () => void }) {
+function MessageDialog({ title, lines, onClose, onCancel }: { title: string; lines: string[]; onClose: () => void; onCancel?: () => void }) {
   return (
     <div className="absolute inset-0 flex items-center justify-center bg-casInk/20">
       <div
@@ -2005,10 +2515,15 @@ function MessageDialog({ title, lines, onClose }: { title: string; lines: string
         <div className={cn("overflow-y-auto px-[2.4cqw] py-[2cqw] text-casLabel", lines.length > 3 && "mt-[1cqw] border-y border-casRule")}>
           {lines.map((l, i) => (l ? <p key={i}>{l}</p> : <p key={i} aria-hidden className="h-[1lh]" />))}
         </div>
-        <div className="flex justify-center py-[1.6cqw]">
+        <div className="flex justify-center gap-[2cqw] py-[1.6cqw]">
           <button type="button" onClick={onClose} className="bg-casSelect px-[5cqw] py-[1cqw] text-casScreen">
             OK
           </button>
+          {onCancel && (
+            <button type="button" onClick={onCancel} className="border border-casInk px-[3.4cqw] py-[1cqw] text-casInk">
+              Cancel
+            </button>
+          )}
         </div>
       </div>
     </div>

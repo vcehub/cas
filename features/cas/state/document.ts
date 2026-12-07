@@ -10,7 +10,7 @@ import { STANDARD, type GraphWindow, type Mark, type Tool } from "../graphs/mode
  * ones; each problem has its own, as on the handheld (the engine is swapped
  * over when the active page moves to another problem).
  */
-export type AppKind = "calculator" | "graphs";
+export type AppKind = "calculator" | "graphs" | "lists" | "datastats";
 
 export type HistoryEntry = {
   id: number;
@@ -141,7 +141,142 @@ export type GraphsPage = {
   axes: boolean;
 };
 
-export type Page = CalculatorPage | GraphsPage;
+/**
+ * Lists & Spreadsheet. Each column has an optional name (which makes it a
+ * list variable for the whole problem), an optional column formula, and its
+ * cells as typed ("=" starts a cell formula). `values` holds what each cell
+ * shows after the last recalculation.
+ */
+export type ListsColumn = { name?: string; formula?: string; cells: string[]; values?: string[] };
+/** row: 0 is the name row, 1 the ◆ formula row, 2… the cells (cell index row − 2). */
+export type ListsSel = { row: number; col: number };
+export type ListsPage = {
+  kind: "lists";
+  id: number;
+  problem?: number;
+  cols: ListsColumn[];
+  sel: ListsSel;
+  /** Actions ▸ Select (or ▲ from a column's name): the whole row or column of the selection is picked, for its context menu. Any key lets it go. */
+  pick?: "row" | "col";
+  /**
+   * A block of cells, from the selected cell to this corner: dragged across with the
+   * mouse or grown with shift and the arrows, as on the handheld. Copy, Cut and del
+   * work on all of it; any other key lets it go.
+   */
+  block?: ListsSel;
+  /** The cell being edited, or null. */
+  edit: EditState | null;
+  /**
+   * Table ▸ Switch to Table: the page shows the problem's functions as a
+   * table, x from start in steps of step. `fns`: the functions shown, by
+   * number, in column order (all of them when unset); `col`: the selected column.
+   */
+  table?: {
+    start: number;
+    step: number;
+    fns?: number[];
+    col?: number;
+    /** Function columns' widths set with Actions ▸ Resize, in cqw, by column; unset columns share what's left evenly. */
+    widths?: Record<number, number>;
+    /** Resize Column Width under way on the picked column: ◄ ► change it, Enter keeps it, Esc puts back `from`. */
+    resize?: { from?: number };
+  };
+  /** Column widths set with Resize, in cqw, by column; unset is the standard width. */
+  widths?: Record<number, number>;
+  /**
+   * A mode the arrows drive until Enter or Esc, as on the handheld: Move
+   * Column (to: the gap it goes into), Resize Column Width (from: the width
+   * before), Fill (how far the range reaches down and right).
+   */
+  mode?:
+    | { kind: "move"; to: number }
+    | { kind: "resize"; from: number }
+    | { kind: "fill"; rows: number; cols: number }
+    /** Resize Row Height: ▲ ▼ change the selected row's height. */
+    | { kind: "rowsize"; from: number }
+    /** Select Formula Range, while a formula is being edited: the arrows stretch a range from the cell, written into the formula at the cursor. */
+    | { kind: "range"; base: EditState; to: { row: number; col: number } };
+  /** Rows' heights (cqw) where Resize Row Height changed them. */
+  heights?: Record<number, number>;
+  /** Data ▸ Auto, Exact or Approximate for a column's formulas, in place of the document's setting. */
+  colModes?: Record<number, "auto" | "exact" | "approx">;
+  /** Color ▸ Fill Color and Text Color, by cell ("col:row" in the selection's rows). */
+  styles?: Record<string, { fill?: string; text?: string }>;
+};
+
+/**
+ * Data & Statistics: a plot of a list (x) or two lists (x against y), by
+ * variable name, with what's been added to it from Analyze. `window` unset
+ * fits the data.
+ */
+/** dotchart, bar and pie draw categorical data: a list of text ("red", "blue" …). */
+export type DataPlot = "dot" | "box" | "histogram" | "normprob" | "scatter" | "xyline" | "dotchart" | "bar" | "pie";
+/** Actions ▸ Sort for categorical plots: the order the categories first appear in, by count, or A–Z. */
+export type CategoryOrder = "list" | "value" | "alpha";
+/** Histogram Scale: what a bar's height counts (Frequency, Percent or Density on the y-axis). */
+export type HistScale = "count" | "percent" | "density";
+export type DataStatsPage = {
+  kind: "datastats";
+  id: number;
+  problem?: number;
+  x?: string;
+  y?: string;
+  plot: DataPlot;
+  window?: GraphWindow;
+  connect?: boolean;
+  extendWhiskers?: boolean;
+  bins?: { width: number; start: number };
+  /** Unset is Count, the handheld's default. */
+  histScale?: HistScale;
+  /** A regression command (LinRegMx, QuadReg …) shown with its equation. */
+  regression?: string;
+  /** The movable line: y = m·x + b, or with one list a vertical line at x = vx, as the handheld draws it then. */
+  movable?: { m: number; b: number; lock?: boolean; vx?: number };
+  /** Analyze ▸ Residuals: squares from each point to the curve, and a plot of the residuals under the data. */
+  residualSquares?: boolean;
+  residualPlot?: boolean;
+  /** Plot Function: expressions in x. */
+  functions?: string[];
+  /** Plot Value: expressions (mean(a) …) drawn as vertical lines. */
+  values?: string[];
+  /** Shade Under Function: which plotted function (its index in functions) and the bounds, as typed; Shade P value adds the other tail (also) and names the area (label). */
+  shade?: { fn: number; from: string; to: string; also?: { from: string; to: string }; label?: string };
+  normalPdf?: boolean;
+  /**
+   * Add Y Summary List: how many of each x value (or category), in place of
+   * a y variable. The plot counts each x that many times.
+   */
+  ySummary?: string;
+  /** Show All Labels: counts on every bar and slice. */
+  labels?: boolean;
+  /** Unset is list order. */
+  sort?: CategoryOrder;
+  /** Add X Summary List: the frequencies for a y list plotted up the y-axis. */
+  xSummary?: string;
+  /** Variable Bin Width: the bins' boundaries, as typed (a list, or a list's name). */
+  binEdges?: string;
+  /** Force Numeric or Force Categorical for each list. */
+  forceX?: "num" | "cat";
+  forceY?: "num" | "cat";
+  /** Split Categories by Variable: a categorical list that splits a numeric plot into one band per category. */
+  split?: string;
+  /** Insert Text: notes on the plot, placed as fractions of its width and height. */
+  texts?: { text: string; x: number; y: number }[];
+  /** Actions ▸ Hide Text: the analyses' equations and values (regressions, the movable line, functions, plotted values) are hidden, the lines stay. */
+  hideText?: boolean;
+  /** The text selected (clicked), for Del to remove. */
+  textSel?: number;
+  /** Selected points (Select All Points, or a click): their places in the list. */
+  selected?: "all" | number[];
+  /** Graph Trace: what's traced (0 the data, then each curve) and how far along. */
+  trace?: { target: number; i: number };
+  digits?: string;
+  diagnostics?: boolean;
+  /** The context menu's Color ▸ Fill Color: the plot's fill (unset, the usual blue). */
+  fill?: string;
+};
+
+export type Page = CalculatorPage | GraphsPage | ListsPage | DataStatsPage;
 
 export type CasDocument = {
   title: string;
@@ -164,6 +299,8 @@ export function bumpIds(doc: CasDocument): void {
 
 export function newPage(kind: AppKind, problem = 1): Page {
   if (kind === "calculator") return { kind, id: newId(), problem, history: [], edit: emptyEdit(), sel: null };
+  if (kind === "lists") return { kind, id: newId(), problem, cols: [], sel: { row: 2, col: 0 }, edit: null };
+  if (kind === "datastats") return { kind, id: newId(), problem, plot: "dot" };
   return {
     kind,
     id: newId(),

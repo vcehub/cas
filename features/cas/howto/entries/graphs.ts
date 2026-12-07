@@ -9,7 +9,7 @@ export const GRAPHS: HowTo[] = [
     when: "You need to see a graph, or sketch one",
     group: "graphs",
     subjects: ["methods", "specialist", "general"],
-    owns: ["graph"],
+    owns: ["graph", "plot"],
     words: ["graph", "plot", "sketch", "draw", "graphs page", "add graphs", "see the curve", "curve", "draw the curve", "graph y ="],
     ways: [{ kind: "menu", menu: "addPage", path: ["Add Graphs"] }],
     syntax: "f1(x) = expression",

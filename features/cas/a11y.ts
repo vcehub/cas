@@ -35,7 +35,7 @@ export function wizardSaid(w: WizardState): string {
 }
 
 export function pageSaid(page: Page, label: string): string {
-  return `Page ${label}, ${page.kind === "calculator" ? "Calculator" : "Graphs"}`;
+  return `Page ${label}, ${page.kind === "calculator" ? "Calculator" : page.kind === "lists" ? "Lists and Spreadsheet" : page.kind === "datastats" ? "Data and Statistics" : "Graphs"}`;
 }
 
 export function toolSaid(tool: Tool | null): string {

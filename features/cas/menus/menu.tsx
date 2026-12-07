@@ -261,7 +261,14 @@ function MenuRow({
       )}
     >
       <span className="mr-[1.6cqw] shrink-0">{menuKey(index)}</span>
-      <span className="flex-1">{item.label}</span>
+      <span className="flex-1">
+        {item.checked && (
+          <svg aria-label="on" role="img" viewBox="0 0 10 10" className="mr-[1cqw] inline-block h-[2.6cqw] w-[2.6cqw] align-baseline">
+            <path d="M1 5.5 L4 8.5 L9 1.5" fill="none" stroke="currentColor" strokeWidth="1.6" />
+          </svg>
+        )}
+        {item.label}
+      </span>
       {item.hint && <span className="ml-[3cqw] text-[3.3cqw]">({item.hint})</span>}
       {item.items && (
         <svg aria-hidden viewBox="0 0 6 10" className="ml-[3cqw] h-[2.2cqw] w-[1.3cqw] shrink-0">
