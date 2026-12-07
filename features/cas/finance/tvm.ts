@@ -78,7 +78,8 @@ function solveRate(t: Tvm): number {
   const f = (i: number) => balance({ ...t, i });
   // No interest at all (−1000 now, 1000 later): exactly 0, which bisection only gets near (−1.3E−13).
   if (Math.abs(f(0)) <= 1e-12 * (Math.abs(t.pv) + Math.abs(t.pmt * t.n) + Math.abs(t.fv))) return 0;
-  const grid = [-99, -50, -20, -5, -1, 1e-9, 1, 2, 5, 10, 20, 50, 100, 200, 500, 1000];
+  // Up to a million percent: the handheld finds tvmI(60,−500,25000,0,12,12) = 60000.
+  const grid = [-99, -50, -20, -5, -1, 1e-9, 1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 1e4, 2e4, 5e4, 1e5, 1e6];
   for (let g = 0; g + 1 < grid.length; g++) {
     let lo = grid[g]!;
     let hi = grid[g + 1]!;

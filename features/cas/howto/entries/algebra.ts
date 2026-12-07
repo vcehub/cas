@@ -28,7 +28,7 @@ export const ALGEBRA: HowTo[] = [
     ],
     syntax: "solve(equation, x) | a ≤ x ≤ b",
     example: [
-      { input: "solve(sin(2x)=1/2,x)", output: "x=n1*π+π/12 or x=n1*π+5*π/12" },
+      { input: "solve(sin(2x)=1/2,x)", output: "x=(12*n1+1)*π/12 or x=(12*n1+5)*π/12" },
       { input: "solve(sin(2x)=1/2,x)|0≤x≤π", output: "x=π/12 or x=5*π/12" },
     ],
     watch: "Without the domain you get every solution, with n1 for any integer.",

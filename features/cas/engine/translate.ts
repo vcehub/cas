@@ -2,6 +2,7 @@
 // Copyright (C) 2026 VCE Hub. Part of the /cas calculator: https://github.com/vcehub/cas
 import { GIAC_RESERVED } from "./giac-reserved";
 import { bin, mapAst, num, sym, type Ast } from "../math/ast";
+import { tiForms } from "./forms";
 import { EngineError } from "./format";
 
 /**
@@ -396,6 +397,11 @@ export function translate(input: Ast, settings: Ctx): Translation {
   if (hint === "plain" && core.k === "bin" && hasVarDenominator(core) && !heavy(toGiac(ast, settings))) {
     return { giac: `normal(${toGiac(ast, settings)})`, unwrapped: toGiac(ast, settings), hint, vars, ...flags };
   }
+  // Logs and powers of ℯ of numbers that work out are worked out, as the
+  // handheld does: ln(8)/ln(2) is 3, ℯ^(3·ln(2)) is 8 and ℯ^(ln(2)+1) is 2·ℯ.
+  if (tiForms() && hint === "plain" && logsOfNumbers(core)) {
+    return { giac: `simplify(${toGiac(ast, settings)})`, unwrapped: toGiac(ast, settings), hint, vars, ...flags };
+  }
   // Polar numbers multiply out to a+b·i, as the handheld shows: (4∠π/3)·(2∠π/6) = 8·i.
   // Built from re() and im(): Giac's evalc gets the sign wrong at some angles (ℯ^(5πi/12) came out −0.259−0.966i).
   if (hint === "plain" && hasAngle(ast)) {
@@ -545,6 +551,63 @@ function hasDecimal(a: Ast): boolean {
     return x;
   });
   return found;
+}
+
+/**
+ * Numbers only (no variables), with a log divided by a log or a log in a
+ * power of ℯ: what Giac's normal leaves (ln(8)/ln(2), exp(3·ln(2))) and its
+ * simplify works out.
+ */
+function logsOfNumbers(a: Ast): boolean {
+  let vars = false;
+  let ratio = false;
+  let power = false;
+  const isLog = (x: Ast) => x.k === "call" && (x.f === "ln" || x.f === "log");
+  const hasLog = (x: Ast): boolean => {
+    let found = false;
+    mapAst(x, (y) => {
+      if (isLog(y)) found = true;
+      return y;
+    });
+    return found;
+  };
+  mapAst(a, (x) => {
+    if (x.k === "sym" && !["π", "ℯ", "i"].includes(x.name)) vars = true;
+    if (x.k === "call" && !["ln", "log", "√", "exp"].includes(x.f)) vars = true;
+    if (x.k === "bin" && x.op === "/" && hasLog(x.a) && hasLog(x.b)) ratio = true;
+    if (x.k === "bin" && x.op === "^" && x.a.k === "sym" && x.a.name === "ℯ" && hasLog(x.b)) power = true;
+    if (x.k === "call" && x.f === "exp" && x.args[0] && hasLog(x.args[0])) power = true;
+    return x;
+  });
+  return !vars && (ratio || power);
+}
+
+/** Which of tan, sec (cos below) and cot, csc (sin below) the expression has, or null for none. */
+function reciprocalTrig(a: Ast): { cosine: boolean; sine: boolean } | null {
+  let cosine = false;
+  let sine = false;
+  mapAst(a, (x) => {
+    if (x.k === "call" && (x.f === "tan" || x.f === "sec")) cosine = true;
+    if (x.k === "call" && (x.f === "cot" || x.f === "csc")) sine = true;
+    return x;
+  });
+  return cosine || sine ? { cosine, sine } : null;
+}
+
+/** tan(u) as sin(u)/cos(u), cot(u) as cos(u)/sin(u), sec(u) as 1/cos(u) and csc(u) as 1/sin(u). */
+function sinCosForm(a: Ast): Ast {
+  const over = (t: Ast, b: Ast): Ast => ({ k: "bin", op: "/", a: t, b });
+  return mapAst(a, (x) => {
+    if (x.k !== "call" || x.args.length !== 1) return x;
+    const u = x.args[0]!;
+    const sin: Ast = { k: "call", f: "sin", args: [u] };
+    const cos: Ast = { k: "call", f: "cos", args: [u] };
+    if (x.f === "tan") return over(sin, cos);
+    if (x.f === "cot") return over(cos, sin);
+    if (x.f === "sec") return over({ k: "num", v: "1" }, cos);
+    if (x.f === "csc") return over({ k: "num", v: "1" }, sin);
+    return x;
+  });
 }
 
 function hasVarDenominator(a: Ast): boolean {
@@ -957,6 +1020,14 @@ function exactCall(f: string, args: Ast[], ctx: Ctx): string {
       if (args[0] && hasFractionalPower(args[0]) && !heavy(a0!)) {
         // surd(x+1,3)², not surd((x+1)²,3): normal() expands the radicand of the second.
         return g("normal", g("diff", ...args.map((x) => toGiac(x, { ...s, rootPowers: true }))));
+      }
+      // tan, sec, cot and csc as sin and cos, then sin²+cos² taken out: d(tan(x),x) is 1/(cos(x))²
+      // and d(cot(2x),x) is −2/(sin(2x))² on the handheld, where Giac's diff gives tan(x)²+1.
+      if (tiForms() && args[0] && reciprocalTrig(args[0]) && !heavy(a0!)) {
+        const asSinCos = toGiac(sinCosForm(args[0]), s);
+        const { cosine, sine } = reciprocalTrig(args[0])!;
+        const D = g("diff", asSinCos, ...A.slice(1));
+        return g("normal", cosine && !sine ? g("trigcos", D) : sine && !cosine ? g("trigsin", D) : D);
       }
       return g("regroup", g("diff", ...A));
     case "∫":

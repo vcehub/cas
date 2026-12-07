@@ -10,6 +10,9 @@ import { BUILTINS } from "../math/builtins";
 import { rootIn, rootsIn } from "../graphs/analyze";
 import { defineParts, handheldForms, heavy, lineAt, RENAME_IN, toGiac, translate, UnsupportedError } from "./translate";
 import { inputWarning, warning, type Warning } from "./warnings";
+import { domainCommand } from "./eval-domain";
+import { tiForms } from "./forms";
+import { familyText, frac, intoPeriod, type PiFrac } from "./domain";
 
 /**
  * One entry-line evaluation: entry-line text in, the answer out. The
@@ -311,6 +314,13 @@ async function evaluateText(
   if (fin) typed = fin;
   const withAns = await storedVariables(typed, giac);
   if (typeof withAns === "string") return { ok: false, input, error: withAns };
+  // The first calculator's own answers (forms.ts): domain(), the exact trig values it writes its own way,
+  // and, below, its forms for solve.
+  const own = tiForms();
+  const dom = own ? await domainCommand(input, withAns, giac, opts.settings, (t) => evaluate(t, giac, { settings: opts.settings })) : null;
+  if (dom) return dom;
+  const exactTrig = own ? await exactTrigValue(input, withAns, giac, opts.settings) : null;
+  if (exactTrig) return exactTrig;
   // Arithmetic on decimals is the handheld's 14-digit decimal arithmetic, not Giac's doubles.
   // A store (normCdf(8,∞,0,1)→p, or p:=normCdf(8,∞,0,1)) keeps that value, in range of Giac's doubles.
   const store = withAns.k === "bin" && ((withAns.op === "→" && withAns.b.k === "sym") || (withAns.op === ":=" && withAns.a.k === "sym")) ? withAns : null;
@@ -322,7 +332,8 @@ async function evaluateText(
     const r = await evaluateParsed(input, store.op === "→" ? { ...store, a: held } : { ...store, b: held }, giac, opts);
     return r.ok ? { ...r, output: decimal, outputText: print(decimal!) } : r;
   }
-  let r = (await eachDomain(input, withAns, giac, opts)) ?? (await evaluateParsed(input, withAns, giac, opts));
+  const solveWith = own ? conditionsAsDomain(withAns) : withAns;
+  let r = (await eachDomain(input, solveWith, giac, opts)) ?? (await evaluateParsed(input, solveWith, giac, opts));
   if (r.ok) {
     // A user's function that calls one (Define p(k)=tvmPmt(k,…), then p(240)) comes back
     // from Giac with the call in it, its arguments now numbers: worked out once more.
@@ -330,6 +341,12 @@ async function evaluateText(
     const output = mapAst(r.output, (x) => (x.k === "sym" && x.name === OMITTED ? ((omitted = true), sym("")) : x));
     if (numericFinance(output)) return { ...(await evaluate(print(output), giac, opts)), input };
     if (omitted) r = { ...r, output, outputText: print(output) };
+  }
+  if (own && r.ok && core(withAns).k === "call" && (core(withAns) as { f: string }).f === "solve") {
+    const collected = await collectLogs(r.output, giac, opts.settings);
+    if (collected !== r.output) r = { ...r, output: collected, outputText: print(collected) };
+    const families = periodicFamilies(core(solveWith), r.output);
+    if (families !== r.output) r = { ...r, output: families, outputText: print(families) };
   }
   if (r.ok && !r.warning) {
     const w = await inputWarning(withAns, r.output, giac, { ...opts.settings, approx: opts.approx });
@@ -339,6 +356,24 @@ async function evaluateText(
   // A variable renamed out of the way keeps its own name in the answer.
   const output = mapAst(r.output, (a) => (a.k === "sym" && a.name.endsWith(FORMAL) ? sym(a.name.slice(0, -FORMAL.length)) : a));
   return { ...r, output, outputText: print(output) };
+}
+
+/**
+ * solve(x=(y−1)^2 and y≥1,y): one equation and conditions on the variable
+ * alone are the equation solved under those conditions, as with |y≥1
+ * (Giac answers the system with false).
+ */
+function conditionsAsDomain(a: Ast): Ast {
+  if (!(a.k === "call" && a.f === "solve" && a.args.length === 2 && a.args[1]!.k === "sym")) return a;
+  const v = a.args[1].name;
+  const parts = conjuncts(a.args[0]!);
+  if (parts.length < 2) return a;
+  const eqs = parts.filter((p) => p.k === "bin" && p.op === "=");
+  const rest = parts.filter((p) => !(p.k === "bin" && p.op === "="));
+  const onV = (p: Ast) => p.k === "bin" && ["<", ">", "≤", "≥", "≠"].includes(p.op) && freeNames(p).every((n) => n === v);
+  if (eqs.length !== 1 || !rest.length || !rest.every(onV)) return a;
+  const cond = rest.reduce((acc, p): Ast => ({ k: "bin", op: "and", a: acc, b: p }));
+  return { k: "bin", op: "|", a: { ...a, args: [eqs[0]!, a.args[1]] }, b: cond };
 }
 
 const DOMAIN_SPLIT = new Set(["solve", "cSolve", "zeros", "cZeros"]);
@@ -2414,6 +2449,148 @@ async function readCounters(giac: Giac): Promise<{ c: number; n: number }> {
   const raw = (await giac("cas_cnt_")).trim();
   const m = /^\[(\d+),(\d+)\]$/.exec(raw.replace(/\s/g, ""));
   return m ? { c: Number(m[1]), n: Number(m[2]) } : { c: 0, n: 0 };
+}
+
+/**
+ * A solution that is a ratio of sums of logs is written with each side one
+ * log, as the handheld does: solve(10^x=20,x) is x=ln(20)/ln(10), where
+ * Giac gives (2·ln(2)+ln(5))/(ln(2)+ln(5)), and solve(2^x=3^(x−1),x) is
+ * x=ln(3)/ln(3/2) (a log of a fraction below 1 is turned over, its sign
+ * going to the top).
+ */
+async function collectLogs(a: Ast, giac: Giac, settings: Settings): Promise<Ast> {
+  if (a.k === "bin" && (a.op === "or" || a.op === "and")) {
+    const [l, r] = [await collectLogs(a.a, giac, settings), await collectLogs(a.b, giac, settings)];
+    return l === a.a && r === a.b ? a : { ...a, a: l, b: r };
+  }
+  if (!(a.k === "bin" && a.op === "=")) return a;
+  let v = a.b;
+  let negative = false;
+  if (v.k === "neg") [v, negative] = [v.a, true];
+  if (!(v.k === "bin" && v.op === "/")) return a;
+  const logs = (x: Ast): boolean => {
+    let ln = false;
+    let other = false;
+    mapAst(x, (y) => {
+      if (y.k === "call" && y.f === "ln") ln = true;
+      else if (y.k === "sym" || (y.k === "call" && y.f !== "ln")) other = true;
+      return y;
+    });
+    return ln && !other;
+  };
+  const sum = (x: Ast): boolean => {
+    const y = x.k === "neg" ? x.a : x;
+    return y.k === "bin" && (y.op === "+" || y.op === "-");
+  };
+  if (!logs(v.a) || !logs(v.b) || !(sum(v.a) || sum(v.b))) return a;
+  const one = async (x: Ast): Promise<Ast> => format((await giac(`lncollect(${toGiac(x, settings)})`)).replace(/=[^=]*$/, ""), { hint: "plain", digits: settings.digits });
+  let [top, bottom] = [await one(v.a), await one(v.b)];
+  if (!(bottom.k === "call" && bottom.f === "ln") && !(bottom.k === "neg" && bottom.a.k === "call")) return a;
+  if (bottom.k === "neg") [bottom, negative] = [bottom.a, !negative];
+  const arg = (bottom as { args: Ast[] }).args[0]!;
+  if (arg.k === "bin" && arg.op === "/" && arg.a.k === "num" && arg.b.k === "num" && Number(arg.a.v) < Number(arg.b.v)) {
+    bottom = { ...(bottom as Ast & { k: "call" }), args: [{ ...arg, a: arg.b, b: arg.a }] };
+    negative = !negative;
+  }
+  if (top.k === "neg") [top, negative] = [top.a, !negative];
+  const ratio: Ast = { k: "bin", op: "/", a: top, b: bottom };
+  return { ...a, b: negative ? { k: "neg", a: ratio } : ratio };
+}
+
+/**
+ * The handheld's exact values of sin, cos and tan at multiples of π/12 and
+ * π/8, in its own forms: sin(π/12) is (√3−1)·√2/4 and tan(π/8) is (√8−2)/2,
+ * where Giac writes (√6−√2)/4 and √2−1. As a whole entry only: inside a
+ * bigger expression the value is worked like any other.
+ */
+const TRIG_TABLE: Record<string, Record<string, string>> = {
+  "1/12": { sin: "(√(3)-1)*√(2)/4", cos: "(√(3)+1)*√(2)/4", tan: "-(√(3)-2)" },
+  "5/12": { sin: "(√(3)+1)*√(2)/4", cos: "(√(3)-1)*√(2)/4", tan: "√(3)+2" },
+  "1/8": { sin: "√(2-√(2))/2", cos: "√(√(2)+2)/2", tan: "(√(8)-2)/2" },
+  "3/8": { sin: "√(√(2)+2)/2", cos: "√(2-√(2))/2", tan: "(√(8)+2)/2" },
+};
+
+async function exactTrigValue(input: Ast, a: Ast, giac: Giac, settings: Settings): Promise<EvalResult | null> {
+  if (!(a.k === "call" && ["sin", "cos", "tan"].includes(a.f) && a.args.length === 1) || settings.mode === "approx") return null;
+  if (freeNames(a.args[0]!).length) return null;
+  const turn = settings.angle === "deg" ? `(${toGiac(a.args[0]!, settings)})/180` : `(${toGiac(a.args[0]!, settings)})/pi`;
+  const m = /^(-?\d+)(?:\/(\d+))?$/.exec((await giac(`normal(${turn})`)).trim().replace(/=.*$/, ""));
+  if (!m) return null;
+  // The angle as p/q of π, brought into [0, 2), then its reference angle in the first
+  // quadrant (π−θ, θ−π or 2π−θ) and the sign the quadrant gives the function.
+  let [p, q] = [Number(m[1]), Number(m[2] ?? 1)];
+  if (![8, 12].includes(q)) return null;
+  p = ((p % (2 * q)) + 2 * q) % (2 * q);
+  const quadrant = Math.floor((2 * p) / q);
+  const ref = [p, q - p, p - q, 2 * q - p][quadrant]!;
+  const negative: Record<string, boolean[]> = { sin: [false, false, true, true], cos: [false, true, true, false], tan: [false, true, false, true] };
+  const sign = negative[a.f]![quadrant] ? -1 : 1;
+  const gcd = (x: number, y: number): number => (y ? gcd(y, x % y) : x);
+  const d = gcd(ref, q);
+  const text = TRIG_TABLE[`${ref / d}/${q / d}`]?.[a.f];
+  if (!text) return null;
+  let output = parse(text);
+  if (sign < 0) output = output.k === "neg" ? output.a : { k: "neg", a: output };
+  return { ok: true, input, output, outputText: print(output) };
+}
+
+/**
+ * General solutions (x = n·P + c) as the handheld writes them: a family
+ * that repeats another (2·n·π−π/2 and 2·n·π+3·π/2) goes, and for a cosine
+ * equation, or a trig function of more than the variable itself, each
+ * family is one fraction: solve(cos(x)=0,x) is x=(2·n1−1)·π/2 and
+ * solve(sin(2x)=1/2,x) is x=(12·n1+1)·π/12 or x=(12·n1+5)·π/12, while
+ * solve(sin(x)=1/2,x) stays x=2·n1·π+π/6 or x=2·n1·π+5·π/6. A single
+ * family's offset is taken in (−P, 0], as the handheld's is.
+ */
+function periodicFamilies(call: Ast, out: Ast): Ast {
+  if (!(call.k === "call" && call.f === "solve" && call.args[1]?.k === "sym")) return out;
+  const v = call.args[1].name;
+  const sols: Ast[] = [];
+  const walk = (y: Ast): boolean => {
+    if (y.k === "bin" && y.op === "or") return walk(y.a) && walk(y.b);
+    sols.push(y);
+    return true;
+  };
+  walk(out);
+  const piFrac = (x: number): PiFrac | null => {
+    const t = x / Math.PI;
+    for (let q = 1; q <= 720; q++) if (Math.abs(Math.round(t * q) - t * q) < 1e-9) return frac(Math.round(t * q), q);
+    return null;
+  };
+  type Fam = { n: string; P: PiFrac; c: PiFrac };
+  const fams: Fam[] = [];
+  for (const y of sols) {
+    if (!(y.k === "bin" && y.op === "=" && y.a.k === "sym" && y.a.name === v)) return out;
+    const ns = freeNames(y.b).filter((x) => /^n\d+$/.test(x));
+    if (ns.length !== 1 || freeNames(y.b).length !== 1) return out;
+    const at = (k: number) => numericValue(mapAst(y.b, (z) => (z.k === "sym" && z.name === ns[0] ? { k: "num", v: String(k) } : z)));
+    const [c, P] = [piFrac(at(0)), piFrac(at(1) - at(0))];
+    if (!c || !P || P.p === 0) return out;
+    fams.push({ n: ns[0]!, P: P.p < 0 ? frac(-P.p, P.q) : P, c });
+  }
+  const same = (f: Fam, g: Fam) => {
+    if (f.P.p !== g.P.p || f.P.q !== g.P.q) return false;
+    const d = (f.c.p * g.c.q - g.c.p * f.c.q) / (f.c.q * g.c.q);
+    const k = d / (f.P.p / f.P.q);
+    return Math.abs(k - Math.round(k)) < 1e-9;
+  };
+  const kept = fams.filter((f, i) => !fams.slice(0, i).some((g) => same(f, g)));
+  const names = new Set<string>();
+  let plain = true;
+  mapAst(call.args[0]!, (z) => {
+    if (z.k === "call" && ["sin", "cos", "tan"].includes(z.f)) {
+      names.add(z.f);
+      if (!(z.args[0]?.k === "sym" && z.args[0].name === v)) plain = false;
+    }
+    return z;
+  });
+  const combine = (names.size === 1 && names.has("cos")) || (!plain && names.size > 0);
+  if (!combine && kept.length === sols.length) return out;
+  const text = (f: Fam): string => familyText(f.n, f.P, kept.length === 1 ? intoPeriod(f.c, f.P) : f.c);
+  if (combine) kept.sort((f, g) => f.c.p / f.c.q - g.c.p / g.c.q);
+  const parts: Ast[] = combine ? kept.map((f) => parse(`${v}=${text(f)}`)) : sols.filter((_, i) => kept.includes(fams[i]!));
+  return parts.reduce((l, r): Ast => ({ k: "bin", op: "or", a: l, b: r }));
 }
 
 /** The command under a "|". */

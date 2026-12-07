@@ -42,7 +42,7 @@ export function PageBelow({
     const t = setTimeout(() => {
       setConfirming(false);
       setStatus("");
-    }, 4000);
+    }, 6000);
     return () => clearTimeout(t);
   }, [confirming]);
   useEffect(() => {
@@ -78,7 +78,7 @@ export function PageBelow({
   const clear = () => {
     if (!confirming) {
       setConfirming(true);
-      setStatus("The Main screen's lines and every variable will go.");
+      setStatus("Every line, graph, list and variable will go.");
       return;
     }
     setConfirming(false);
@@ -107,13 +107,17 @@ export function PageBelow({
           data-page-clear
           onClick={clear}
           className={cn(
-            "ml-auto inline-flex min-h-[44px] items-center gap-[8px] rounded-card text-[15px] tracking-[0.01em] transition-colors duration-fast",
+            "ml-auto inline-flex min-h-[44px] items-center justify-center gap-[8px] rounded-card border text-[15px] tracking-[0.01em] transition-colors duration-fast",
             side ? "px-[4px]" : "px-[12px]",
-            confirming ? "border border-signalRed font-medium text-signalRed" : "text-inkMuted hover:text-ink",
+            confirming ? "border-signalRed text-signalRed" : "border-transparent text-inkMuted hover:text-ink",
           )}
         >
           <Trash2 aria-hidden="true" className="size-[16px]" />
-          {confirming ? "Clear everything" : "Clear all"}
+          {/* Both labels share one cell, so the button is the same size and in the same place while it asks. */}
+          <span className="grid">
+            <span className={cn("[grid-area:1/1]", confirming && "invisible")}>Clear all</span>
+            <span className={cn("[grid-area:1/1] font-medium", !confirming && "invisible")}>Confirm</span>
+          </span>
         </button>
       </div>
       <div className="mt-[20px] space-y-[6px] text-sm text-inkMuted">

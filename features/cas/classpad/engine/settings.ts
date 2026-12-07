@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 VCE Hub. Part of the /cas calculator: https://github.com/vcehub/cas
 import type { Settings } from "../../engine/evaluate";
+import { setForms } from "../../engine/forms";
 
 import type { FinSettings } from "./fin-calc";
 
@@ -30,6 +31,8 @@ export const DEFAULT_CLASSPAD_SETTINGS: ClassPadSettings = {
 
 /** The shared engine's settings for a ClassPad's: ten significant digits, exact unless Decimal. */
 export function toEngineSettings(s: ClassPadSettings): Settings {
+  // This calculator's own forms, and ten significant digits whatever the size: the number formats here (Normal 1 …) are worked from those.
+  setForms("classpad");
   return {
     // the shared engine knows degrees and radians; gradians are converted in to-engine.ts
     angle: s.angle === "Rad" ? "rad" : "deg",

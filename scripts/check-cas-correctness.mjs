@@ -1742,7 +1742,8 @@ await family("spec-tools", async () => {
   const p = hyp < 0 ? Phi(z) : hyp > 0 ? 1 - Phi(z) : 2 * (1 - Phi(Math.abs(z)));
   const rows = statRows(r.output);
   if (!close(rows.get("z"), z, 1e-5)) fail("spec-tools", input, `z = ${rows.get("z")}`, `want ${z}`);
-  if (Math.abs(rows.get("PVal") - p) > 5e-6 * Math.max(1e-3, p) + 1e-9) fail("spec-tools", input, `PVal = ${rows.get("PVal")}`, `want ${p}`);
+  // Below 1, Float 6 shows six places, not six digits: half a unit in the sixth place is the most it can be out.
+  if (Math.abs(rows.get("PVal") - p) > Math.max(5e-6 * p, 5e-7) + 1e-9) fail("spec-tools", input, `PVal = ${rows.get("PVal")}`, `want ${p}`);
   return input;
 });
 

@@ -11,7 +11,10 @@ import { CasEngine } from "../../engine/client";
 import { DEFAULT_SETTINGS } from "../../engine/evaluate";
 import { evaluateClassPad, toggleResult, type ClassPadSettings } from "../engine";
 import { SCREEN_H, SCREEN_W } from "../skin/metrics";
-import type { GraphDoc } from "../state/graph-doc";
+import { FIN_STORAGE_KEY } from "../state/financial-doc";
+import { emptyGraph, type GraphDoc } from "../state/graph-doc";
+import { SEQ_STORAGE_KEY } from "../state/sequence-doc";
+import { STAT_KEY } from "../state/stat-doc";
 import { cycle, emptyDoc, loadDoc, newId, saveDoc, type ClassPadDoc, type Entry, type StatusField } from "../state/doc";
 import { IconPanel, Keypad } from "./body";
 import { moveVerticalClassPad } from "./vertical";
@@ -124,6 +127,8 @@ export function ClassPadApp() {
     finRef.current = v;
     setFinState(v);
   }, []);
+  /** Counts Clear all, so the application on screen is started again after it. */
+  const [cleared, setCleared] = useState(0);
   const [stat, setStatState] = useState(false);
   const statRef = useRef(false);
   const statHandle = useRef<StatHandle | null>(null);
@@ -1199,6 +1204,7 @@ export function ClassPadApp() {
             <div className="relative" style={{ width: SCREEN_W, height: SCREEN_H, transform: `scale(${scale})`, transformOrigin: "top left" }}>
         {stat ? (
           <StatScreen
+            key={cleared}
             doc={doc}
             ready={loaded}
             onStatus={status}
@@ -1219,6 +1225,7 @@ export function ClassPadApp() {
           />
         ) : seq ? (
           <SequenceScreen
+            key={cleared}
             handle={seqHandle}
             clip={clip}
             keyboardShown={doc.keyboard}
@@ -1237,6 +1244,7 @@ export function ClassPadApp() {
           />
         ) : fin ? (
           <FinancialScreen
+            key={cleared}
             handle={finHandle}
             clip={clip}
             keyboardShown={doc.keyboard}
@@ -1257,6 +1265,7 @@ export function ClassPadApp() {
           </Launcher>
         ) : doc.app === "graph" ? (
           <GraphScreen
+            key={cleared}
             doc={doc}
             patchGraph={patchGraph}
             giac={() => engine.current?.giac ?? null}
@@ -1331,9 +1340,19 @@ export function ClassPadApp() {
       screen={() => deviceEl.current?.querySelector<HTMLElement>("[data-classpad-screen]") ?? null}
       onDone={() => deviceEl.current?.focus({ preventScroll: true })}
       onClear={() => {
+        // Everything typed on the page, in every application; the settings stay. Statistics, Sequence and Financial
+        // keep their own saved state, so theirs is removed and the one on screen starts again from it.
         setEditingId(null);
         setSelectedId(null);
-        patch((cur) => ({ ...cur, history: [], edit: emptyEdit() }));
+        for (const k of [STAT_KEY, SEQ_STORAGE_KEY, FIN_STORAGE_KEY]) {
+          try {
+            localStorage.removeItem(k);
+          } catch {
+            /* private window: nothing was saved */
+          }
+        }
+        patch((cur) => ({ ...cur, history: [], edit: emptyEdit(), stash: {}, graph: emptyGraph() }));
+        setCleared((n) => n + 1);
         void engine.current?.clearAll();
       }}
     />

@@ -2,6 +2,7 @@
 // Copyright (C) 2026 VCE Hub. Part of the /cas calculator: https://github.com/vcehub/cas
 import { mapAst, parse, sym, type Ast } from "../math/ast";
 import { canonical } from "./canonical";
+import { tiForms } from "./forms";
 import { RENAME_OUT, userName, type Hint } from "./translate";
 
 /**
@@ -774,18 +775,46 @@ export function formatFloat(x: number, digits = 6): string {
   // Rounding noise from a numeric routine (−1.9E−19 for 0) shows as 0.
   if (x === 0 || Math.abs(x) < 1e-14) return "0.";
   const ax = Math.abs(x);
-  if (ax >= 10 ** digits || ax < 1e-3) {
-    const [m, e] = x.toExponential(digits - 1).split("e");
-    let mant = m!.replace(/0+$/, "").replace(/\.$/, "");
-    if (!mant.includes(".")) mant += ".";
-    return `${mant}E${Number(e)}`;
+  // The second calculator: n significant digits below 1 too, and scientific form below 0.001 (forms.ts).
+  if (!tiForms()) {
+    if (ax >= 10 ** digits || ax < 1e-3) {
+      const [m0, e0] = x.toExponential(digits - 1).split("e");
+      let mant = m0!.replace(/0+$/, "").replace(/\.$/, "");
+      if (!mant.includes(".")) mant += ".";
+      return `${mant}E${Number(e0)}`;
+    }
+    const v = Number(x.toPrecision(digits));
+    let t = String(v);
+    if (t.includes("e")) t = v.toFixed(10);
+    if (!t.includes(".")) t += ".";
+    else t = t.replace(/0+$/, "");
+    return t;
   }
-  const p = Number(x.toPrecision(digits));
-  let s = String(p);
-  if (s.includes("e")) s = p.toFixed(10);
-  if (!s.includes(".")) s += ".";
-  else s = s.replace(/0+$/, "");
-  return s;
+  const sign = x < 0 ? "-" : "";
+  // The double's own 15 digits, rounded half away from zero from there, as the handheld's decimals are.
+  const [m, e] = ax.toExponential(14).split("e") as [string, string];
+  const p = Number(e);
+  const round = (sig: number): { s: string; p: number } => {
+    const all = m.replace(".", "");
+    let d = BigInt(all.slice(0, sig));
+    if (Number(all[sig] ?? "0") >= 5) d += 1n;
+    const t = d.toString();
+    return t.length > sig ? { s: t.slice(0, sig), p: p + 1 } : { s: t, p };
+  };
+  // Float n: n significant digits, scientific form from 10^n up; below 1 the
+  // handheld keeps n places after the point instead (0.02275, 0.000012, not
+  // 0.0227501, 1.2E−5) and goes to scientific form only below 10^−n.
+  if (ax >= 10 ** digits || ax < 10 ** -digits) {
+    const r = round(digits);
+    const mant = r.s.replace(/0+$/, "");
+    return `${sign}${mant[0] ?? "0"}.${mant.slice(1)}E${r.p}`;
+  }
+  const r = round(p < 0 ? digits + p + 1 : digits);
+  const digitsOf = r.s.replace(/0+$/, "") || "0";
+  if (r.p < 0) return `${sign}0.${"0".repeat(-r.p - 1)}${digitsOf}`;
+  const whole = r.s.length > r.p + 1 ? r.s.slice(0, r.p + 1) : r.s.padEnd(r.p + 1, "0");
+  const frac = r.s.slice(r.p + 1).replace(/0+$/, "");
+  return `${sign}${whole}.${frac}`;
 }
 
 function errorMessage(text: string): string {

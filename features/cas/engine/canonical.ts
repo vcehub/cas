@@ -3,6 +3,7 @@
 import { mapAst, num, type Ast } from "../math/ast";
 import { numericValue } from "./format";
 import { print } from "../math/print";
+import { tiForms } from "./forms";
 
 /**
  * Rewrites an answer into the handheld's normal form, where Giac's differs:
@@ -12,9 +13,175 @@ import { print } from "../math/print";
  * listed lowest power first.
  */
 export function canonical(input: Ast, opts: { ascending?: boolean } = {}): Ast {
-  const out = mapAst(input, (a) => minusOut(fractionSigns(orderSum(orderProduct(reorderMade(tidy(a))), false))));
+  // The first calculator's own normal forms (forms.ts); the second keeps the plain ones.
+  const own = tiForms() ? (a: Ast): Ast => halfPowers(expFactor(trigForms(productPower(ePower(a))))) : (a: Ast): Ast => a;
+  const out = mapAst(input, (a) => minusOut(fractionSigns(orderSum(orderProduct(reorderMade(tidy(own(a)))), false))));
   // Only the series itself runs lowest power first; its brackets stay as they are: (x−1)².
   return opts.ascending ? orderSum(out, true) : out;
+}
+
+/**
+ * A constant power of ℯ stays a power when it's negative: 1/ℯ is ℯ^(−1) and
+ * 3/ℯ² is 3·ℯ^(−2) on the handheld (fMin(x·ln(x),x) is x=ℯ^(−1)), where
+ * Giac writes 1/exp(1). A power with a variable in it keeps its fraction.
+ */
+function ePower(a: Ast): Ast {
+  if (!(a.k === "bin" && a.op === "/")) return a;
+  const b = a.b;
+  const k: Ast | null =
+    b.k === "sym" && b.name === "ℯ" ? num("1") : b.k === "bin" && b.op === "^" && b.a.k === "sym" && b.a.name === "ℯ" && !hasVars(b.b) && b.b.k !== "neg" ? b.b : null;
+  if (!k) return a;
+  const p: Ast = { k: "bin", op: "^", a: { k: "sym", name: "ℯ" }, b: { k: "neg", a: k } };
+  return isNum(a.a, "1") ? p : { k: "bin", op: "*", a: a.a, b: p };
+}
+
+/**
+ * The handheld's own trig forms: sin(u)/cos(u) is tan(u) (d(ln(cos(2x)),x)
+ * is −2·tan(2x)), cos(u)/sin(u) is 1/tan(u) and tan(u)²+1 is 1/cos(u)².
+ * 1−cos(u)² is left as it is: ▶cos answers (sin(x))² with exactly that.
+ */
+function trigForms(a: Ast): Ast {
+  const fn = (x: Ast, f: string): Ast | null => (x.k === "call" && x.f === f && x.args.length === 1 ? x.args[0]! : null);
+  const squared = (x: Ast, f: string): Ast | null => (x.k === "bin" && x.op === "^" && isNum(x.b, "2") ? fn(x.a, f) : null);
+  const same = (p: Ast | null, q: Ast | null) => !!p && !!q && print(p) === print(q);
+  // A sign on the top comes out first: −sin(x)/cos(x) is −tan(x).
+  if (a.k === "bin" && a.op === "/" && a.a.k === "neg") {
+    const inner = trigForms({ ...a, a: a.a.a });
+    if (inner.k !== "bin" || inner.op !== "/" || inner.a !== a.a.a) return { k: "neg", a: inner };
+  }
+  if (a.k === "bin" && a.op === "/") {
+    for (const [top, bottom, to] of [["sin", "cos", "tan"], ["cos", "sin", "tan"]] as const) {
+      const u = fn(a.b, bottom);
+      if (!u) continue;
+      const factors: Ast[] = [];
+      const walk = (x: Ast): void => {
+        if (x.k === "bin" && x.op === "*") {
+          walk(x.a);
+          walk(x.b);
+        } else factors.push(x);
+      };
+      walk(a.a);
+      const at = factors.findIndex((f) => same(fn(f, top), u));
+      if (at < 0) continue;
+      const rest = factors.filter((_, i) => i !== at);
+      const t: Ast = { k: "call", f: to, args: [u] };
+      const others = rest.length ? rest.reduce((l, r): Ast => ({ k: "bin", op: "*", a: l, b: r })) : null;
+      if (top === "sin") return others ? { k: "bin", op: "*", a: others, b: t } : t;
+      return { k: "bin", op: "/", a: others ?? num("1"), b: t };
+    }
+  }
+  if (a.k === "bin" && (a.op === "+" || a.op === "-")) {
+    const [p, q] = [a.a, a.b];
+    if (a.op === "+") {
+      const u = squared(p, "tan") ?? squared(q, "tan");
+      if (u && (isNum(p, "1") || isNum(q, "1"))) return { k: "bin", op: "/", a: num("1"), b: { k: "bin", op: "^", a: { k: "call", f: "cos", args: [u] }, b: num("2") } };
+    }
+  }
+  return a;
+}
+
+/**
+ * A sum whose terms all have the same ℯ^(u) in them (u with a variable) has
+ * it taken out, as the handheld writes a derivative: (2·x³+3·x²)·ℯ^(2·x)
+ * for d(x³·ℯ^(2x),x), where Giac gives 2·x³·ℯ^(2·x)+3·x²·ℯ^(2·x).
+ */
+function expFactor(a: Ast): Ast {
+  if (!(a.k === "bin" && (a.op === "+" || a.op === "-"))) return a;
+  const terms = flatten(a);
+  if (terms.length < 2) return a;
+  let key: string | null = null;
+  let power: Ast | null = null;
+  const rests: { neg: boolean; t: Ast }[] = [];
+  for (const { neg, t } of terms) {
+    const factors: Ast[] = [];
+    const walk = (x: Ast): void => {
+      if (x.k === "bin" && x.op === "*") {
+        walk(x.a);
+        walk(x.b);
+      } else factors.push(x);
+    };
+    walk(t.k === "neg" ? t.a : t);
+    const sign = t.k === "neg" ? !neg : neg;
+    const at = factors.findIndex((f) => f.k === "bin" && f.op === "^" && f.a.k === "sym" && f.a.name === "ℯ" && hasVars(f.b));
+    if (at < 0 || factors.filter((f) => f.k === "bin" && f.op === "^" && f.a.k === "sym" && f.a.name === "ℯ").length !== 1) return a;
+    const k = print(factors[at]!);
+    if (key !== null && key !== k) return a;
+    [key, power] = [k, factors[at]!];
+    const rest = factors.filter((_, i) => i !== at);
+    rests.push({ neg: sign, t: rest.length ? rest.reduce((l, r): Ast => ({ k: "bin", op: "*", a: l, b: r })) : num("1") });
+  }
+  const sum = rests.slice(1).reduce<Ast>((acc, u) => ({ k: "bin", op: u.neg ? "-" : "+", a: acc, b: u.t }), rests[0]!.neg ? { k: "neg", a: rests[0]!.t } : rests[0]!.t);
+  // In the bracket a positive term leads: (2·x−x²)·ℯ^(−x).
+  const inner = canonical(sum);
+  const t = flatten(inner);
+  const order = t[0]!.neg && t.some((u) => !u.neg) ? [...t.filter((u) => !u.neg), ...t.filter((u) => u.neg)] : null;
+  const lead = order ? order.slice(1).reduce<Ast>((acc, u) => ({ k: "bin", op: u.neg ? "-" : "+", a: acc, b: u.t }), order[0]!.t) : inner;
+  return { k: "bin", op: "*", a: lead, b: power! };
+}
+
+/**
+ * B^k·√(B) is B^((2k+1)/2), as the handheld keeps it: x^(3/2), not Giac's
+ * √(x)·x, and ∫(√(x),x) is 2·x^(3/2)/3. True of the principal values for
+ * every B, so it holds for negative x as well.
+ */
+function halfPowers(a: Ast): Ast {
+  if (!(a.k === "bin" && (a.op === "*" || a.op === "/"))) return a;
+  // Factors above the bar, through any fraction in the product (2·√(x)/3·x), and those below it.
+  const factors: Ast[] = [];
+  const below: Ast[] = [];
+  const walk = (x: Ast): void => {
+    if (x.k === "bin" && x.op === "*") {
+      walk(x.a);
+      walk(x.b);
+    } else if (x.k === "bin" && x.op === "/") {
+      walk(x.a);
+      below.push(x.b);
+    } else factors.push(x);
+  };
+  walk(a);
+  const root = factors.findIndex((f) => f.k === "call" && f.f === "√" && f.args.length === 1 && hasVars(f.args[0]!));
+  if (root < 0) return a;
+  // √(B)·√(B) is B.
+  const twin = factors.findIndex((f, i) => i !== root && print(f) === print(factors[root]!));
+  if (twin >= 0) {
+    const B0 = (factors[root] as { args: Ast[] }).args[0]!;
+    const rest = factors.map((g, i) => (i === root ? B0 : g)).filter((_, i) => i !== twin);
+    const prod = rest.reduce((l, r): Ast => ({ k: "bin", op: "*", a: l, b: r }));
+    return below.length ? { k: "bin", op: "/", a: prod, b: below.reduce((l, r): Ast => ({ k: "bin", op: "*", a: l, b: r })) } : prod;
+  }
+  const B = (factors[root] as { args: Ast[] }).args[0]!;
+  const key = print(B);
+  const at = factors.findIndex((f, i) => i !== root && (print(f) === key || (f.k === "bin" && f.op === "^" && print(f.a) === key && f.b.k === "num" && /^\d+$/.test(f.b.v))));
+  if (at < 0) return a;
+  const f = factors[at]!;
+  const k = f.k === "bin" && f.op === "^" && f.b.k === "num" ? Number(f.b.v) : 1;
+  const merged: Ast = { k: "bin", op: "^", a: B, b: { k: "bin", op: "/", a: num(String(2 * k + 1)), b: num("2") } };
+  const top = factors.map((g, i) => (i === at ? merged : g)).filter((_, i) => i !== root);
+  const times = (xs: Ast[]): Ast => xs.reduce((l, r): Ast => ({ k: "bin", op: "*", a: l, b: r }));
+  return below.length ? { k: "bin", op: "/", a: times(top), b: times(below) } : times(top);
+}
+
+/**
+ * A whole power of a product or quotient of single factors is shared out,
+ * as the handheld does: (x·y)² is x²·y², (2·x)³ is 8·x³ and (x/y)² is x²/y².
+ * A sum inside stays a bracket ((x+1)·x)² is left alone).
+ */
+function productPower(a: Ast): Ast {
+  if (!(a.k === "bin" && a.op === "^" && a.b.k === "num" && /^\d+$/.test(a.b.v))) return a;
+  const base = a.a;
+  if (!(base.k === "bin" && (base.op === "*" || base.op === "/"))) return a;
+  const n = BigInt(a.b.v);
+  const single = (x: Ast): boolean =>
+    x.k === "sym" || (x.k === "num" && /^\d+$/.test(x.v)) || x.k === "call" || (x.k === "bin" && x.op === "^" && (x.a.k === "sym" || x.a.k === "call") && x.b.k === "num" && /^\d+$/.test(x.b.v));
+  const walk = (x: Ast): boolean => (x.k === "bin" && (x.op === "*" || x.op === "/") ? walk(x.a) && walk(x.b) : single(x));
+  if (!walk(base)) return a;
+  const raise = (x: Ast): Ast => {
+    if (x.k === "bin" && (x.op === "*" || x.op === "/")) return { ...x, a: raise(x.a), b: raise(x.b) };
+    if (x.k === "num") return num((BigInt(x.v) ** n).toString());
+    if (x.k === "bin" && x.op === "^" && x.b.k === "num") return { ...x, b: num((BigInt(x.b.v) * n).toString()) };
+    return { k: "bin", op: "^", a: x, b: num(n.toString()) };
+  };
+  return raise(base);
 }
 
 /**
@@ -32,6 +199,12 @@ function factorClass(a: Ast): number {
   if (a.k === "bin" && (a.op === "+" || a.op === "-")) return 2;
   return 3;
 }
+
+/**
+ * Variables in a product go in alphabetical order on the handheld (2·a·x,
+ * a·b·x·y, x²·y²), unlike the terms of a sum, where x leads (x−a).
+ */
+const alphabetical = (m: string, n: string): number => (m < n ? -1 : m > n ? 1 : 0);
 
 const leadName = (a: Ast): string => (a.k === "sym" ? a.name : a.k === "bin" && a.a.k === "sym" ? a.a.name : "");
 
@@ -51,7 +224,7 @@ function orderProduct(a: Ast): Ast {
     .sort(
       (p, q) =>
         p.c - q.c ||
-        (p.c === 1 ? byVar(leadName(p.f), leadName(q.f)) : 0) ||
+        (p.c === 1 ? (tiForms() ? alphabetical : byVar)(leadName(p.f), leadName(q.f)) : 0) ||
         (p.c === 2 ? conjugateOrder(p.f, q.f) : 0) ||
         (p.c === 3 ? trigOrder(p.f, q.f) : 0) ||
         p.i - q.i,
@@ -134,6 +307,13 @@ function minusOut(a: Ast): Ast {
     return flipped.slice(1).reduce<Ast>((acc, t) => ({ k: "bin", op: t.neg ? "-" : "+", a: acc, b: t.t }), flipped[0]!.t);
   };
   if (a.k === "bin" && (a.op === "+" || a.op === "-") && !hasVars(a) && !flatten(a).some((t) => t.t.k === "bin" && t.t.op === "/")) {
+    // With ℯ^(−1) in it the positive term goes first instead: ∫(ℯ^(−x),x,0,1) is 1−ℯ^(−1) on the handheld.
+    const terms = flatten(a);
+    const ePow = (t: Ast): boolean => print(t).includes("ℯ^(-");
+    if (tiForms() && terms.some((t) => ePow(t.t)) && terms[0]!.neg && !terms.every((t) => t.neg)) {
+      const order = [...terms.filter((t) => !t.neg), ...terms.filter((t) => t.neg)];
+      return order.slice(1).reduce<Ast>((acc, t) => ({ k: "bin", op: t.neg ? "-" : "+", a: acc, b: t.t }), order[0]!.t);
+    }
     const f = flip(a);
     if (f) return { k: "neg", a: f };
   }

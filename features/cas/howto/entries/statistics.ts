@@ -71,7 +71,7 @@ export const STATISTICS: HowTo[] = [
     words: ["hypothesis test", "p value", "z test", "null hypothesis", "significance", "reject", "pvalue"],
     ways: [{ kind: "menu", menu: "calculator", path: ["Statistics", "Stat Tests", "z Test..."] }],
     syntax: "zTest μ0, σ, x̄, n, alternative",
-    example: [{ input: "zTest 50,4,52,30,1", output: "[[\"Title\",\"z Test\"][\"Alternate Hyp\",\"μ > μ0\"][\"z\",2.73861][\"PVal\",0.00308495][\"x̄\",52.][\"n\",30.]]" }],
+    example: [{ input: "zTest 50,4,52,30,1", output: "[[\"Title\",\"z Test\"][\"Alternate Hyp\",\"μ > μ0\"][\"z\",2.73861][\"PVal\",0.003085][\"x̄\",52.][\"n\",30.]]" }],
     watch: "Alternative: 0 for ≠, −1 for <, 1 for >.",
   },
   {

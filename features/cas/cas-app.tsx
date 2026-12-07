@@ -1836,7 +1836,7 @@ function ScreenBar({ screen, label, onClear }: { screen: () => HTMLElement | nul
     const t = setTimeout(() => {
       setConfirming(false);
       setStatus("");
-    }, 4000);
+    }, 6000);
     return () => clearTimeout(t);
   }, [confirming]);
   useEffect(() => {
@@ -1895,12 +1895,16 @@ function ScreenBar({ screen, label, onClear }: { screen: () => HTMLElement | nul
         type="button"
         onClick={clear}
         className={cn(
-          "ml-auto inline-flex min-h-[44px] items-center gap-[8px] rounded-card px-[12px] text-[15px] tracking-[0.01em] transition-colors duration-fast",
-          confirming ? "border border-signalRed font-medium text-signalRed" : "text-inkMuted hover:text-ink",
+          "ml-auto inline-flex min-h-[44px] items-center justify-center gap-[8px] rounded-card border px-[12px] text-[15px] tracking-[0.01em] transition-colors duration-fast",
+          confirming ? "border-signalRed text-signalRed" : "border-transparent text-inkMuted hover:text-ink",
         )}
       >
         <Trash2 aria-hidden="true" className="size-[16px]" />
-        {confirming ? "Clear everything" : "Clear all"}
+        {/* Both labels share one cell, so the button is the same size and in the same place while it asks. */}
+        <span className="grid">
+          <span className={cn("[grid-area:1/1]", confirming && "invisible")}>Clear all</span>
+          <span className={cn("[grid-area:1/1] font-medium", !confirming && "invisible")}>Confirm</span>
+        </span>
       </button>
     </div>
   );
