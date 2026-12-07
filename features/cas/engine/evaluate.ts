@@ -342,6 +342,10 @@ async function evaluateText(
     if (numericFinance(output)) return { ...(await evaluate(print(output), giac, opts)), input };
     if (omitted) r = { ...r, output, outputText: print(output) };
   }
+  if (r.ok) {
+    const snapped = await zeroRoot(solveWith, r.output, giac, opts.settings);
+    if (snapped !== r.output) r = { ...r, output: snapped, outputText: print(snapped) };
+  }
   if (own && r.ok && core(withAns).k === "call" && (core(withAns) as { f: string }).f === "solve") {
     const collected = await collectLogs(r.output, giac, opts.settings);
     if (collected !== r.output) r = { ...r, output: collected, outputText: print(collected) };
@@ -776,7 +780,7 @@ async function evaluateCore(
     const counters = /\b[cn]_\d|\bsolve\(/.test(raw + cmd) ? await readCounters(giac) : undefined;
     const before = counters && { ...counters };
     const top = core(withAns);
-    let output = format(raw, {
+    const fmt = {
       realSolutions: top.k === "call" && ["solve", "zeros", "polyRoots"].includes(top.f),
       combine: top.k === "call" && top.f === "tCollect",
       counters,
@@ -787,7 +791,15 @@ async function evaluateCore(
       decimal: opts.settings.mode === "exact" ? false : tr.decimal,
       realOnly: opts.settings.complex === "real" && !tr.complex,
       angle: opts.settings.angle,
-    });
+    };
+    // A sum with a derivative in it (a solution put back into its differential equation) is expanded and
+    // collected on the handheld: d(x·ℯ^(−x),x,2)+2·d(x·ℯ^(−x),x)+x·ℯ^(−x) is 0, where regroup leaves
+    // 2·x·ℯ^(−x)−2·ℯ^(−x)+2·(−x·ℯ^(−x)+ℯ^(−x)). Taken only when it comes out shorter.
+    if (hint === "plain" && tr.unwrapped && top.k === "bin" && (top.op === "+" || top.op === "-") && hasDerivative(top) && !heavy(tr.unwrapped)) {
+      const collected = (await giac(`normal(${tr.unwrapped})`)).trim();
+      if (collected && !/error|undef/i.test(collected) && collected.length < raw.trim().length) raw = collected;
+    }
+    let output = format(raw, fmt);
     // log(10,3)−log(5,3) collects to ln(2)/ln(3), which the handheld writes log(2,3).
     const bases = logBases(withAns);
     if (bases) output = mapAst(output, (x) => logBase(x, bases));
@@ -2591,6 +2603,92 @@ function periodicFamilies(call: Ast, out: Ast): Ast {
   if (combine) kept.sort((f, g) => f.c.p / f.c.q - g.c.p / g.c.q);
   const parts: Ast[] = combine ? kept.map((f) => parse(`${v}=${text(f)}`)) : sols.filter((_, i) => kept.includes(fams[i]!));
   return parts.reduce((l, r): Ast => ({ k: "bin", op: "or", a: l, b: r }));
+}
+
+/** True when the expression has a derivative in it. */
+function hasDerivative(a: Ast): boolean {
+  let found = false;
+  mapAst(a, (x) => {
+    if (x.k === "call" && (x.f === "d" || x.f === "derivative")) found = true;
+    return x;
+  });
+  return found;
+}
+
+/**
+ * solve(tan(x)=x,x)|−5<x<5: the numeric search lands a hair from 0
+ * (x=1.3E−7) where 0 itself is the root, and the handheld answers x=0. A
+ * decimal root that small is 0. when the equation holds exactly at 0; if the
+ * condition leaves 0 out, the root goes. An answer of false becomes x=0.
+ * the same way (solve(sin(x)=x,x), which the search sometimes misses).
+ */
+async function zeroRoot(a: Ast, out: Ast, giac: Giac, settings: Settings): Promise<Ast> {
+  const call = core(a);
+  if (!(call.k === "call" && call.f === "solve" && call.args.length === 2)) return out;
+  const [eq, v] = call.args as [Ast, Ast];
+  if (!(eq.k === "bin" && eq.op === "=" && v.k === "sym")) return out;
+  const parts: Ast[] = [];
+  const walk = (y: Ast): void => {
+    if (y.k === "bin" && y.op === "or") {
+      walk(y.a);
+      walk(y.b);
+    } else parts.push(y);
+  };
+  walk(out);
+  const none = out.k === "sym" && out.name === "false";
+  const tiny = (y: Ast): boolean => {
+    if (!(y.k === "bin" && y.op === "=" && y.a.k === "sym" && y.a.name === v.name)) return false;
+    const b = y.b.k === "neg" ? y.b.a : y.b;
+    if (!(b.k === "num" && /[.E]/.test(b.v))) return false;
+    const n = Math.abs(Number(b.v.replace("E", "e")));
+    return n > 0 && n < 1e-5;
+  };
+  // A decimal answer with no 0 in it is asked about 0 as well: the search is seeded afresh each time and
+  // can miss a root at 0 altogether (solve(binomPdf(5,p,2)=binomPdf(5,p,3),p) with and without p=0).
+  const value = (y: Ast): number | null => {
+    if (!(y.k === "bin" && y.op === "=" && y.a.k === "sym" && y.a.name === v.name)) return null;
+    const b = y.b.k === "neg" ? y.b.a : y.b;
+    if (b.k !== "num") return null;
+    const n = Number(b.v.replace("E", "e"));
+    return Number.isFinite(n) ? (y.b.k === "neg" ? -n : n) : null;
+  };
+  const decimal = (y: Ast): boolean => y.k === "bin" && /[.E]/.test(print(y.b));
+  const searched = parts.every((y) => value(y) !== null) && parts.some(decimal) && !parts.some((y) => value(y) === 0);
+  if (!none && !parts.some(tiny) && !searched) return out;
+  const zero: Ast = { k: "num", v: "0" };
+  const at0 = (e: Ast): Ast => mapAst(e, (x) => (x.k === "sym" && x.name === v.name ? zero : x));
+  let holds: string;
+  try {
+    holds = (await giac(`simplify((${toGiac(at0(eq.a), settings)})-(${toGiac(at0(eq.b), settings)}))`)).trim();
+  } catch {
+    return out;
+  }
+  // 0, or 0. from a function that always answers in decimals (binomPdf).
+  if (!/^-?0(\.0*)?$/.test(holds)) return out;
+  // Does the condition, if there is one, let 0 in?
+  let allowed = true;
+  if (a.k === "bin" && a.op === "|") {
+    try {
+      const said = (await giac(`evalb(${toGiac(at0(a.b), settings)})`)).trim();
+      if (said === "false" || said === "0") allowed = false;
+      else if (said !== "true" && said !== "1") return out;
+    } catch {
+      return out;
+    }
+  }
+  const root: Ast = { k: "bin", op: "=", a: v, b: { k: "num", v: "0." } };
+  if (none) return allowed ? root : out;
+  const kept: Ast[] = [];
+  for (const y of parts) {
+    const next = tiny(y) ? (allowed ? root : null) : y;
+    if (next && !kept.some((k) => print(k) === print(next))) kept.push(next);
+  }
+  if (searched && allowed && !kept.some((k) => value(k) === 0)) {
+    const at = kept.findIndex((k) => (value(k) ?? 0) > 0);
+    kept.splice(at < 0 ? kept.length : at, 0, root);
+  }
+  if (!kept.length) return sym("false");
+  return kept.reduce((l, r2): Ast => ({ k: "bin", op: "or", a: l, b: r2 }));
 }
 
 /** The command under a "|". */

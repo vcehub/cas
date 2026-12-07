@@ -582,6 +582,45 @@ function logsOfNumbers(a: Ast): boolean {
   return !vars && (ratio || power);
 }
 
+/**
+ * Numbers, names, + − · /, whole powers and square roots only, with a root in
+ * it, and a product or quotient at the top: √x/x, (x+1)/√x, x²·√(2x+1).
+ * Simplifying is safe here (with sin or ℯ in it Giac's simplify wanders off).
+ */
+function rootProduct(a: Ast): boolean {
+  const top = a.k === "neg" ? a.a : a;
+  if (!(top.k === "bin" && (top.op === "*" || top.op === "/"))) return false;
+  let root = false;
+  let plain = true;
+  mapAst(a, (x) => {
+    if (x.k === "call") {
+      if (x.f === "√" && x.args.length === 1) root = true;
+      else plain = false;
+    } else if (x.k === "bin") {
+      if (x.op === "^" ? !(x.b.k === "num" && /^\d+$/.test(x.b.v)) : !["+", "-", "*", "/"].includes(x.op)) plain = false;
+    } else if (!(x.k === "num" || x.k === "sym" || x.k === "neg")) plain = false;
+    return x;
+  });
+  return root && plain;
+}
+
+/**
+ * The derivative of an expression with a rootProduct in it, term by term:
+ * each such term is simplified and factored, the others are left to regroup
+ * as before (so 3/(2·√x)+x still gives 1−3/(4·x^(3/2)), not one fraction).
+ * null when no term is one.
+ */
+function rootDerivative(a: Ast, rest: string[], s: Ctx): string | null {
+  const g = (f: string, ...xs: string[]) => `${f}(${xs.join(",")})`;
+  const plainD = (x: Ast) => g("regroup", g("diff", toGiac(x, s), ...rest));
+  if (a.k === "bin" && (a.op === "+" || a.op === "-")) {
+    const [l, r] = [rootDerivative(a.a, rest, s), rootDerivative(a.b, rest, s)];
+    if (!l && !r) return null;
+    return `(${l ?? plainD(a.a)})${a.op}(${r ?? plainD(a.b)})`;
+  }
+  return rootProduct(a) ? g("factor", g("simplify", g("diff", toGiac(a, s), ...rest))) : null;
+}
+
 /** Which of tan, sec (cos below) and cot, csc (sin below) the expression has, or null for none. */
 function reciprocalTrig(a: Ast): { cosine: boolean; sine: boolean } | null {
   let cosine = false;
@@ -1028,6 +1067,12 @@ function exactCall(f: string, args: Ast[], ctx: Ctx): string {
         const { cosine, sine } = reciprocalTrig(args[0])!;
         const D = g("diff", asSinCos, ...A.slice(1));
         return g("normal", cosine && !sine ? g("trigcos", D) : sine && !cosine ? g("trigsin", D) : D);
+      }
+      {
+        // A product or quotient with a root in it: Giac's raw derivative is the quotient rule left standing
+        // ((x/(2·√x)−√x)/x² for √x/x), where the handheld answers −1/(2·x^(3/2)).
+        const rooted = args[0] && !heavy(a0!) ? rootDerivative(args[0], A.slice(1), s) : null;
+        if (rooted) return rooted;
       }
       return g("regroup", g("diff", ...A));
     case "∫":

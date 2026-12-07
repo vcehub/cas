@@ -14,7 +14,7 @@ import { tiForms } from "./forms";
  */
 export function canonical(input: Ast, opts: { ascending?: boolean } = {}): Ast {
   // The first calculator's own normal forms (forms.ts); the second keeps the plain ones.
-  const own = tiForms() ? (a: Ast): Ast => halfPowers(expFactor(trigForms(productPower(ePower(a))))) : (a: Ast): Ast => a;
+  const own = tiForms() ? (a: Ast): Ast => halfPowers(rootOverPower(expFactor(trigForms(productPower(ePower(a)))))) : (a: Ast): Ast => a;
   const out = mapAst(input, (a) => minusOut(fractionSigns(orderSum(orderProduct(reorderMade(tidy(own(a)))), false))));
   // Only the series itself runs lowest power first; its brackets stay as they are: (x−1)².
   return opts.ascending ? orderSum(out, true) : out;
@@ -159,6 +159,37 @@ function halfPowers(a: Ast): Ast {
   const top = factors.map((g, i) => (i === at ? merged : g)).filter((_, i) => i !== root);
   const times = (xs: Ast[]): Ast => xs.reduce((l, r): Ast => ({ k: "bin", op: "*", a: l, b: r }));
   return below.length ? { k: "bin", op: "/", a: times(top), b: times(below) } : times(top);
+}
+
+/**
+ * √(B) over B^k is 1 over B^((2k−1)/2), as the handheld keeps it: √(x)/x is
+ * 1/√(x) and √(x²+1)/(x²+1)² is 1/(x²+1)^(3/2), where Giac's simplify leaves
+ * the root on top. √(B)·√(B) = B, so it holds wherever both sides are defined.
+ */
+function rootOverPower(a: Ast): Ast {
+  if (!(a.k === "bin" && a.op === "/")) return a;
+  const flat = (x: Ast, out: Ast[]): Ast[] => {
+    if (x.k === "bin" && x.op === "*") {
+      flat(x.a, out);
+      flat(x.b, out);
+    } else out.push(x);
+    return out;
+  };
+  const neg = a.a.k === "neg";
+  const top = flat(neg ? (a.a as { a: Ast }).a : a.a, []);
+  const bottom = flat(a.b, []);
+  const ri = top.findIndex((f) => f.k === "call" && f.f === "√" && f.args.length === 1 && hasVars(f.args[0]!));
+  if (ri < 0) return a;
+  const B = (top[ri] as { args: Ast[] }).args[0]!;
+  const key = print(B);
+  const bi = bottom.findIndex((f) => print(f) === key || (f.k === "bin" && f.op === "^" && print(f.a) === key && f.b.k === "num" && /^\d+$/.test(f.b.v)));
+  if (bi < 0) return a;
+  const f = bottom[bi]!;
+  const k = f.k === "bin" && f.op === "^" && f.b.k === "num" ? Number(f.b.v) : 1;
+  const under: Ast = k === 1 ? top[ri]! : { k: "bin", op: "^", a: B, b: { k: "bin", op: "/", a: num(String(2 * k - 1)), b: num("2") } };
+  const times = (xs: Ast[]): Ast => (xs.length ? xs.reduce((l, r): Ast => ({ k: "bin", op: "*", a: l, b: r })) : num("1"));
+  const above = times(top.filter((_, i) => i !== ri));
+  return { k: "bin", op: "/", a: neg ? { k: "neg", a: above } : above, b: times(bottom.map((g, i) => (i === bi ? under : g))) };
 }
 
 /**

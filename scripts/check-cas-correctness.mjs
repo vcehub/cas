@@ -318,6 +318,32 @@ await family("d", async () => {
   return input;
 });
 
+// d of a product or quotient with a root in it, which goes through simplify and factor (rootDerivative in translate.ts).
+await family("d-roots", async () => {
+  const [a, b, c] = [nz(-4, 4), nz(-3, 3), int(0, 4)];
+  const F = pick([
+    () => `√(x)/(x+${Math.abs(b)})`,
+    () => `(x${sg(b)})/√(x)`,
+    () => `x^2*√(${Math.abs(a)}*x+${c + 1})`,
+    () => `√(x)/x^${Math.abs(b)}`,
+    () => `x/√(x^2+${Math.abs(b)})`,
+    () => `(${a}*x^2${sg(b)})*√(x)`,
+    () => `${a}/√(x)`,
+    () => `x${sg(b)}+√(x)/x`,
+  ])();
+  const input = `d(${F},x)`;
+  const r = await run(input);
+  if (!r.ok) return fail("d-roots", input, out(r), "error"), input;
+  for (const x of [0.37, 1.3, 2.1]) {
+    const h = 1e-5;
+    const numeric = (f(F, x + h) - f(F, x - h)) / (2 * h);
+    if (!Number.isFinite(numeric)) continue;
+    const got = f(r.outputText, x);
+    if (!close(got, numeric, 1e-4)) return fail("d-roots", input, out(r), `at x=${x}: ${got}, numerically ${numeric}`), input;
+  }
+  return input;
+});
+
 // ∫(f(x),x): its derivative is f.
 await family("antiderivative", async () => {
   const F = fn();
